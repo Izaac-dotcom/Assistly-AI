@@ -166,6 +166,15 @@ useEffect(() => {
         throw new Error(data.error || "Request failed");
       }
 
+      if (data.project) {
+        setProjects((current) => {
+          const exists = current.some((item) => item.id === data.project.id);
+          return exists
+            ? current.map((item) => item.id === data.project.id ? data.project : item)
+            : [data.project, ...current];
+        });
+      }
+
       const assistantMessage: Message = {
         role: "assistant",
         text: data.reply || "I didn't receive a response.",
@@ -368,6 +377,13 @@ useEffect(() => {
         throw new Error(
           data.error || "Request failed"
         );
+      }
+
+      if (data.project) {
+        setProjects((current) => {
+          const exists = current.some((item) => item.id === data.project.id);
+          return exists ? current.map((item) => item.id === data.project.id ? data.project : item) : [data.project, ...current];
+        });
       }
 
       setMessages((current) => [

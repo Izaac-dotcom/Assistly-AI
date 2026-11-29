@@ -2159,6 +2159,137 @@ app.post("/api/chat", requireAuth, async (req, res) => {
       });
     }
 
+// CREATE AND PLAN PROJECT
+// ============================================================
+
+const requestMatch = message.match(
+  /^(?:please\s+)?(?:create|make|build|generate)\s+(?:a\s+)?(?:(?:short|simple|detailed|quick)\s+)?project\s+plan\s+(?:for|to)\s+(.+?)[.!?]*$/i
+);
+
+if (requestMatch) {
+  const countMatch = message.match(/\b(\d{1,2})\s+tasks?\b/i);
+  const taskCount = countMatch ? Number(countMatch[1]) : 6;
+
+  if (taskCount < 1 || taskCount > 20) {
+    return res.json({
+      reply: "Please request between 1 and 20 tasks.",
+    });
+  }
+
+  const description = requestMatch[1]
+    .replace(/\bwith\s+\d{1,2}\s+tasks?\b/i, "")
+    .trim();
+
+  if (!description) {
+    return res.json({
+      reply: "What should the project be about?",
+    });
+  }
+
+  const planningResponse = await generateContentWithRetry({
+    model: GEMINI_MODEL,
+    systemInstruction:
+      "You are Assistly AI. Return valid JSON only.",
+    contents: `Create a practical project plan for: ${description}
+
+Create exactly ${taskCount} specific, logically ordered tasks.
+
+Return only this JSON:
+{"projectName":"Project name","tasks":["Task 1","Task 2"]}
+
+The tasks array must contain exactly ${taskCount} task titles.`,
+  });
+
+  const planningText = (planningResponse.text || "")
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+
+  let plan;
+
+  try {
+    plan = JSON.parse(planningText);
+  } catch {
+    return res.status(500).json({
+      reply: "I couldn't create a valid project plan. Please try again.",
+    });
+  }
+
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) {
+    return res.status(500).json({ reply: "The generated project plan was invalid. Please try again." });
+  }
+
+  const projectName = typeof plan.projectName === "string" ? plan.projectName.trim() : "";
+  const taskTitles = Array.isArray(plan.tasks)
+    ? plan.tasks.map((task) => typeof task === "string" ? task.trim() : "")
+    : [];
+
+  if (
+    !projectName ||
+    taskTitles.length !== taskCount ||
+    taskTitles.some((task) => !task)
+  ) {
+    return res.status(500).json({
+      reply: "The generated plan didn't contain the requested number of tasks. Please try again.",
+    });
+  }
+
+  const existingProject = findProjectByName(
+    projectName,
+    userProjects
+  );
+
+  if (existingProject) {
+    return res.json({
+      reply: `A project called "${projectName}" already exists.`,
+      project: existingProject,
+    });
+  }
+
+  const createdAt = new Date().toISOString();
+  const projectId = BigInt(Date.now());
+
+  const savedProject = await prisma.$transaction(async (tx) => {
+    await tx.project.create({
+      data: {
+        id: projectId,
+        ownerId,
+        name: projectName,
+        description,
+        context: "",
+        status: "active",
+        createdAt,
+        completedAt: null,
+      },
+    });
+
+    await tx.projectTask.createMany({
+      data: taskTitles.map((title, index) => ({
+        id: projectId + BigInt(index + 1),
+        projectId,
+        title,
+        completed: false,
+        output: null,
+        dueDate: null,
+        createdAt,
+      })),
+    });
+
+    return tx.project.findUnique({
+      where: { id: projectId },
+      include: { tasks: true },
+    });
+  });
+
+  const project = serializeProject(savedProject);
+  userProjects.push(project);
+
+  return res.json({
+    reply: `I've created "${project.name}" with ${taskCount} tasks. You can find it in Projects.`,
+    project,
+  });
+}
+
     // ============================================================
 // PLAN PROJECT
 // ============================================================
