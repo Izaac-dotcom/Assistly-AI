@@ -1,0 +1,120 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String            @id @default(cuid())
+  email          String            @unique
+  name           String?
+  passwordHash   String?
+  role           String            @default("OWNER")
+  createdAt      DateTime          @default(now())
+  projects       Project[]
+  tasks          Task[]
+  calendarEvents CalendarEvent[]
+  conversations  Conversation[]
+  sessionState   UserSessionState?
+  authSessions   AuthSession[]
+}
+
+model Project {
+  id          BigInt        @id
+  ownerId     String
+  name        String
+  status      String
+  createdAt   String?
+  description String?
+  context     String?
+  completedAt String?
+  owner       User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  tasks       ProjectTask[]
+
+  @@index([ownerId])
+}
+
+model ProjectTask {
+  id          BigInt  @id
+  projectId   BigInt
+  title       String
+  completed   Boolean @default(false)
+  output      String?
+  completedAt String?
+  dueDate     String?
+  createdAt   String?
+  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+}
+
+model Task {
+  id          BigInt  @id
+  ownerId     String
+  title       String
+  completed   Boolean @default(false)
+  createdAt   String?
+  completedAt String?
+  owner       User    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
+}
+
+model CalendarEvent {
+  id        BigInt  @id
+  ownerId   String
+  title     String
+  createdAt String?
+  date      String?
+  time      String?
+  owner     User    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
+}
+
+model Conversation {
+  id        String        @id @default(cuid())
+  userId    String
+  title     String?
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages  ChatMessage[]
+
+  @@index([userId, updatedAt])
+}
+
+model ChatMessage {
+  id             String       @id @default(cuid())
+  conversationId String
+  role           String
+  content        String       @db.Text
+  createdAt      DateTime     @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+model UserSessionState {
+  id                        String   @id @default(cuid())
+  userId                    String   @unique
+  pendingProjectId          BigInt?
+  pendingProjectDescription String?
+  updatedAt                 DateTime @updatedAt
+  user                      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AuthSession {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}

@@ -4,11 +4,16 @@ const path = require("path");
 require("dotenv").config();
 
 const express = require("express");
-const cors = require("cors");
+const cookieParser = require("cookie-parser");
+const helmet = require("helmet");
 const { GoogleGenAI } = require("@google/genai");
+const { PrismaClient } = require("@prisma/client");
+const { createAuthModule } = require("./auth");
 
 const app = express();
 const PORT = 3001;
+const prisma = new PrismaClient();
+const { router: authRouter, requireAuth } = createAuthModule(prisma);
 
 // ============================================================
 // CONFIGURATION
@@ -29,7 +34,6 @@ let tasks = [];
 let calendar = [];
 let projects = [];
 
-const conversationHistory = [];
 
 let pendingProjectDescription = null;
 
@@ -93,6 +97,40 @@ const ai = new GoogleGenAI({
   apiKey: process.env.AI_API_KEY,
 });
 
+// Retry temporary Gemini service and network errors.
+async function generateContentWithRetry(request, maxAttempts = 3) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await ai.models.generateContent(request);
+    } catch (error) {
+      const message = String(error?.message || "");
+      const code = String(error?.code || error?.cause?.code || "");
+      const status = Number(error?.status || error?.cause?.status || 0);
+
+      const quotaExhausted =
+        /quota exceeded|billing|insufficient quota|resource exhausted/i.test(message);
+
+      const retryable =
+        !quotaExhausted &&
+        (
+          [500, 502, 503, 504].includes(status) ||
+          /UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(message) ||
+          /UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN/i.test(code)
+        );
+
+      if (!retryable || attempt === maxAttempts) {
+        throw error;
+      }
+
+      const delay = 1000 * (2 ** (attempt - 1));
+      console.warn(
+        `Gemini request failed (attempt ${attempt}/${maxAttempts}). Retrying in ${delay}ms.`
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
 console.log(
   "API key loaded:",
   !!process.env.AI_API_KEY
@@ -107,8 +145,46 @@ console.log(
 // EXPRESS
 // ============================================================
 
-app.use(cors());
-app.use(express.json());
+app.use(
+  helmet({
+    contentSecurityPolicy:
+      process.env.NODE_ENV === "production" ? undefined : false,
+  })
+);
+
+app.use(cookieParser());
+app.use(express.json({ limit: "32kb" }));
+
+const allowedOrigins = new Set(
+  (process.env.APP_ORIGIN || "").split(",").map((value) => value.trim()).filter(Boolean)
+);
+
+app.use((req, res, next) => {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
+
+  const origin = req.get("origin");
+  if (!origin) return res.status(403).json({ error: "Request origin is required." });
+
+  let parsed;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return res.status(403).json({ error: "Invalid request origin." });
+  }
+
+  const configured = allowedOrigins.has(parsed.origin);
+  const localDev = process.env.NODE_ENV !== "production" &&
+    ["http://localhost:5173", "http://127.0.0.1:5173"].includes(parsed.origin);
+  if (!configured && !localDev) {
+    return res.status(403).json({ error: "Request origin is not allowed." });
+  }
+
+  next();
+});
+
+
+// Authentication endpoints only. Application data routes remain unchanged.
+app.use("/api/auth", authRouter);
 
 // ============================================================
 // HELPERS
@@ -181,25 +257,25 @@ function parseRelativeDate(text) {
   return null;
 }
 
-function findProjectByName(name) {
+function findProjectByName(name, userProjects) {
   const normalized = cleanText(name).toLowerCase();
 
-  return projects.find(
+  return userProjects.find(
     (project) =>
       project.name.toLowerCase() === normalized
   );
 }
 
-function findProjectMentionedInMessage(message) {
+function findProjectMentionedInMessage(message, userProjects) {
   const lower = message.toLowerCase();
 
-  return projects.find((project) =>
+  return userProjects.find((project) =>
     lower.includes(project.name.toLowerCase())
   );
 }
 
-function getMostRecentActiveProject() {
-  const activeProjects = projects.filter(
+function getMostRecentActiveProject(userProjects) {
+  const activeProjects = userProjects.filter(
     (project) => project.status === "active"
   );
 
@@ -207,8 +283,8 @@ function getMostRecentActiveProject() {
     return activeProjects[activeProjects.length - 1];
   }
 
-  return projects.length > 0
-    ? projects[projects.length - 1]
+  return userProjects.length > 0
+    ? userProjects[userProjects.length - 1]
     : null;
 }
 
@@ -284,112 +360,264 @@ app.get("/", (req, res) => {
 
 // ============================================================
 // PROJECT API
-// ============================================================
+// All application data routes require authentication and enforce ownership.
 
-app.get("/api/projects", (req, res) => {
-  res.json({
-    projects,
-  });
+function serializeProject(project) {
+  return {
+    ...project,
+    id: Number(project.id),
+    tasks: project.tasks.map((task) => ({
+      ...task,
+      id: Number(task.id),
+      projectId: Number(task.projectId),
+    })),
+  };
+}
+
+async function loadUserChatState(ownerId) {
+  const [
+    projectRecords,
+    taskRecords,
+    calendarRecords,
+    sessionState,
+  ] = await Promise.all([
+    prisma.project.findMany({
+      where: { ownerId },
+      include: { tasks: true },
+      orderBy: { id: "asc" },
+    }),
+    prisma.task.findMany({
+      where: { ownerId },
+      orderBy: { id: "asc" },
+    }),
+    prisma.calendarEvent.findMany({
+      where: { ownerId },
+      orderBy: { id: "asc" },
+    }),
+    prisma.userSessionState.findUnique({
+      where: { userId: ownerId },
+    }),
+  ]);
+
+  return {
+    userProjects: projectRecords.map(serializeProject),
+    userTasks: taskRecords.map((task) => ({
+      ...task,
+      id: Number(task.id),
+    })),
+    userCalendar: calendarRecords.map((event) => ({
+      ...event,
+      id: Number(event.id),
+    })),
+    sessionState,
+  };
+}
+
+app.get("/api/projects", requireAuth, async (req, res) => {
+  try {
+    const records = await prisma.project.findMany({
+      where: { ownerId: req.user.id },
+      include: { tasks: true },
+      orderBy: { id: "asc" },
+    });
+
+    return res.json({
+      projects: records.map(serializeProject),
+    });
+  } catch (error) {
+    console.error("Project retrieval failed:", error);
+    return res.status(500).json({ error: "Could not load projects." });
+  }
 });
 
 // ============================================================
 // TASK API
 // ============================================================
 
-app.get("/api/tasks", (req, res) => {
-  res.json({
-    tasks,
-  });
+app.get("/api/tasks", requireAuth, async (req, res) => {
+  try {
+    const records = await prisma.task.findMany({
+      where: { ownerId: req.user.id },
+      orderBy: { id: "asc" },
+    });
+
+    return res.json({
+      tasks: records.map((task) => ({
+        ...task,
+        id: Number(task.id),
+      })),
+    });
+  } catch (error) {
+    console.error("Task retrieval failed:", error);
+    return res.status(500).json({ error: "Could not load tasks." });
+  }
 });
 
-app.post("/api/tasks", (req, res) => {
-  const { title } = req.body;
+app.post("/api/tasks", requireAuth, async (req, res) => {
+  try {
+    const title =
+      typeof req.body?.title === "string" ? req.body.title.trim() : "";
 
-  if (!title || !title.trim()) {
-    return res.status(400).json({
-      error: "Task title is required.",
+    if (!title) {
+      return res.status(400).json({
+        error: "Task title is required.",
+      });
+    }
+
+    const task = await prisma.task.create({
+      data: {
+        id: BigInt(Date.now()),
+        ownerId: req.user.id,
+        title,
+        completed: false,
+        createdAt: new Date().toISOString(),
+      },
     });
+
+    return res.json({
+      reply: 'Done! I\'ve added "' + task.title + '" to your tasks.',
+      task: {
+        ...task,
+        id: Number(task.id),
+      },
+    });
+  } catch (error) {
+    console.error("Task creation failed:", error);
+    return res.status(500).json({ error: "Could not create task." });
   }
-
-  const task = {
-    id: Date.now(),
-    title: title.trim(),
-    completed: false,
-    createdAt: new Date().toISOString(),
-  };
-
-  tasks.push(task);
-
-  saveTasks();
-
-  return res.json({
-    reply: `Done! I've added "${task.title}" to your tasks.`,
-    task,
-  });
 });
 
-app.patch("/api/tasks/:id", (req, res) => {
-  const taskId = Number(req.params.id);
-  const { completed } = req.body;
+app.patch("/api/tasks/:id", requireAuth, async (req, res) => {
+  try {
+    const rawId = req.params.id;
 
-  const task = tasks.find((item) => item.id === taskId);
+    if (!/^\d+$/.test(rawId)) {
+      return res.status(400).json({ error: "Invalid task ID." });
+    }
 
-  if (!task) {
-    return res.status(404).json({
-      error: "Task not found.",
+    const taskId = BigInt(rawId);
+    if (typeof req.body?.completed !== "boolean") {
+      return res.status(400).json({ error: "Completed must be a Boolean." });
+    }
+    const completed = req.body.completed;
+
+    const result = await prisma.task.updateMany({
+      where: {
+        id: taskId,
+        ownerId: req.user.id,
+      },
+      data: {
+        completed,
+        completedAt: completed ? new Date().toISOString() : null,
+      },
     });
+
+    if (result.count === 0) {
+      return res.status(404).json({ error: "Task not found." });
+    }
+
+    const task = await prisma.task.findFirst({
+      where: {
+        id: taskId,
+        ownerId: req.user.id,
+      },
+    });
+
+    return res.json({
+      message: completed
+        ? "Task completed."
+        : "Task marked incomplete.",
+      task: {
+        ...task,
+        id: Number(task.id),
+      },
+    });
+  } catch (error) {
+    console.error("Task update failed:", error);
+    return res.status(500).json({ error: "Could not update task." });
   }
-
-  task.completed = Boolean(completed);
-
-  saveTasks();
-
-  return res.json({
-    message: task.completed
-      ? "Task completed."
-      : "Task marked incomplete.",
-    task,
-  });
 });
 
-app.patch("/api/projects/:projectId/tasks/:taskId", (req, res) => {
-  const projectId = Number(req.params.projectId);
-  const taskId = Number(req.params.taskId);
-  const { completed } = req.body;
+app.patch(
+  "/api/projects/:projectId/tasks/:taskId",
+  requireAuth,
+  async (req, res) => {
+    try {
+      const rawProjectId = req.params.projectId;
+      const rawTaskId = req.params.taskId;
 
-  const project = projects.find((item) => item.id === projectId);
+      if (!/^\d+$/.test(rawProjectId) || !/^\d+$/.test(rawTaskId)) {
+        return res.status(400).json({ error: "Invalid project or task ID." });
+      }
 
-  if (!project) {
-    return res.status(404).json({
-      error: "Project not found.",
-    });
+      const projectId = BigInt(rawProjectId);
+      const taskId = BigInt(rawTaskId);
+      if (typeof req.body?.completed !== "boolean") {
+        return res.status(400).json({ error: "Completed must be a Boolean." });
+      }
+      const completed = req.body.completed;
+
+      const project = await prisma.project.findFirst({
+        where: {
+          id: projectId,
+          ownerId: req.user.id,
+        },
+        include: { tasks: true },
+      });
+
+      if (!project) {
+        return res.status(404).json({ error: "Project not found." });
+      }
+
+      const projectTask = project.tasks.find(
+        (task) => task.id === taskId
+      );
+
+      if (!projectTask) {
+        return res.status(404).json({
+          error: "Project task not found.",
+        });
+      }
+
+      const taskUpdate = await prisma.projectTask.updateMany({
+        where: { id: taskId, projectId },
+        data: {
+          completed,
+          completedAt: completed ? new Date().toISOString() : null,
+        },
+      });
+
+      if (taskUpdate.count === 0) {
+        return res.status(404).json({ error: "Project task not found." });
+      }
+
+      const updatedProject = await prisma.project.findFirst({
+        where: {
+          id: projectId,
+          ownerId: req.user.id,
+        },
+        include: { tasks: true },
+      });
+
+      return res.json({
+        message: completed
+          ? "Project task completed."
+          : "Project task marked incomplete.",
+        project: serializeProject(updatedProject),
+      });
+    } catch (error) {
+      console.error("Project task update failed:", error);
+      return res.status(500).json({
+        error: "Could not update project task.",
+      });
+    }
   }
+);
 
-  const task = project.tasks.find((item) => item.id === taskId);
-
-  if (!task) {
-    return res.status(404).json({
-      error: "Project task not found.",
-    });
-  }
-
-  task.completed = Boolean(completed);
-
-  saveProjects();
-
-  return res.json({
-    message: task.completed
-      ? "Project task completed."
-      : "Project task marked incomplete.",
-    project,
-  });
-});
-
-// ============================================================
 // CHAT
 // ============================================================
 
-app.post("/api/chat", async (req, res) => {
+app.post("/api/chat", requireAuth, async (req, res) => {
   const { message } = req.body;
 
   if (!message || !message.trim()) {
@@ -402,35 +630,65 @@ app.post("/api/chat", async (req, res) => {
     .toLowerCase()
     .trim();
 // ========================================================
-// PENDING PROJECT DESCRIPTION
-// ========================================================
-
-if (pendingProjectDescription) {
-  const project = projects.find(
-    (item) =>
-      item.id === pendingProjectDescription.projectId
-  );
-
-  if (project) {
-    project.description = message.trim();
-
-    saveProjects();
-
-    pendingProjectDescription = null;
-
-    return res.json({
-      reply:
-        `Got it! I've saved that as the description for "${project.name}".\n\n` +
-        `Description: ${project.description}\n\n` +
-        `You can now ask me to plan the project.`,
-
-      project,
-    });
-  }
-
-  pendingProjectDescription = null;
-}
   try {
+    const ownerId = req.user.id;
+
+    const {
+      userProjects,
+      userTasks,
+      userCalendar,
+      sessionState,
+    } = await loadUserChatState(ownerId);
+
+    const pendingProjectDescription = sessionState?.pendingProjectId
+      ? { projectId: Number(sessionState.pendingProjectId) }
+      : null;
+
+    // PENDING PROJECT DESCRIPTION
+    if (pendingProjectDescription) {
+      const project = userProjects.find(
+        (item) => item.id === pendingProjectDescription.projectId
+      );
+
+      if (project) {
+        await prisma.project.updateMany({
+          where: {
+            id: BigInt(project.id),
+            ownerId,
+          },
+          data: {
+            description: message.trim(),
+          },
+        });
+
+        project.description = message.trim();
+
+        await prisma.userSessionState.update({
+          where: { userId: ownerId },
+          data: {
+            pendingProjectId: null,
+            pendingProjectDescription: null,
+          },
+        });
+
+        return res.json({
+          reply:
+            `Got it! I've saved that as the description for "${project.name}".\\n\\n` +
+            `Description: ${project.description}\\n\\n` +
+            `You can now ask me to plan the project.`,
+          project,
+        });
+      }
+
+      await prisma.userSessionState.update({
+        where: { userId: ownerId },
+        data: {
+          pendingProjectId: null,
+          pendingProjectDescription: null,
+        },
+      });
+    }
+
     // ========================================================
     // VIEW CALENDAR
     // ========================================================
@@ -449,13 +707,13 @@ if (pendingProjectDescription) {
         "view my calendar"
       )
     ) {
-      if (calendar.length === 0) {
+      if (userCalendar.length === 0) {
         return res.json({
           reply: "Your calendar is empty.",
         });
       }
 
-      const calendarList = calendar
+      const calendarList = userCalendar
         .map((event, index) => {
           let details = event.title;
 
@@ -474,7 +732,7 @@ if (pendingProjectDescription) {
       return res.json({
         reply:
           `Here is your calendar:\n${calendarList}`,
-        calendar,
+        calendar: userCalendar,
       });
     }
 
@@ -522,17 +780,19 @@ if (pendingProjectDescription) {
         });
       }
 
-      const event = {
-        id: Date.now(),
-        title: eventText,
-        date: eventDate,
-        time: eventTime,
-        createdAt: new Date().toISOString(),
-      };
+      const savedEvent = await prisma.calendarEvent.create({
+        data: {
+          id: BigInt(Date.now()),
+          ownerId,
+          title: eventText,
+          date: eventDate,
+          time: eventTime,
+          createdAt: new Date().toISOString(),
+        },
+      });
 
-      calendar.push(event);
-
-      saveCalendar();
+      const event = { ...savedEvent, id: Number(savedEvent.id) };
+      userCalendar.push(event);
 
       return res.json({
         reply:
@@ -583,18 +843,19 @@ if (pendingProjectDescription) {
           .trim();
 
         if (eventTitle) {
-          const event = {
-            id: Date.now(),
-            title: eventTitle,
-            date: eventDate,
-            time: eventTime,
-            createdAt:
-              new Date().toISOString(),
-          };
+          const savedEvent = await prisma.calendarEvent.create({
+            data: {
+              id: BigInt(Date.now()),
+              ownerId,
+              title: eventTitle,
+              date: eventDate,
+              time: eventTime,
+              createdAt: new Date().toISOString(),
+            },
+          });
 
-          calendar.push(event);
-
-          saveCalendar();
+          const event = { ...savedEvent, id: Number(savedEvent.id) };
+          userCalendar.push(event);
 
           return res.json({
             reply:
@@ -631,7 +892,7 @@ if (pendingProjectDescription) {
       const oldTitle = cleanText(match[1]);
       const newDetails = match[2].trim();
 
-      const event = calendar.find(
+      const event = userCalendar.find(
         (item) =>
           item.title.toLowerCase() ===
           oldTitle.toLowerCase()
@@ -658,7 +919,10 @@ if (pendingProjectDescription) {
         event.time = newTime;
       }
 
-      saveCalendar();
+      await prisma.calendarEvent.updateMany({
+        where: { id: BigInt(event.id), ownerId },
+        data: { date: event.date, time: event.time },
+      });
 
       return res.json({
         reply:
@@ -706,7 +970,7 @@ if (pendingProjectDescription) {
         )
         .trim();
 
-      const eventIndex = calendar.findIndex(
+      const eventIndex = userCalendar.findIndex(
         (event) =>
           event.title.toLowerCase() ===
           title.toLowerCase()
@@ -720,9 +984,11 @@ if (pendingProjectDescription) {
       }
 
       const deletedEvent =
-        calendar.splice(eventIndex, 1)[0];
+        userCalendar.splice(eventIndex, 1)[0];
 
-      saveCalendar();
+      await prisma.calendarEvent.deleteMany({
+        where: { id: BigInt(deletedEvent.id), ownerId },
+      });
 
       return res.json({
         reply:
@@ -753,7 +1019,7 @@ if (pendingProjectDescription) {
         )
         .trim();
 
-      const taskIndex = tasks.findIndex(
+      const taskIndex = userTasks.findIndex(
         (task) =>
           task.title.toLowerCase() ===
           title.toLowerCase()
@@ -767,9 +1033,11 @@ if (pendingProjectDescription) {
       }
 
       const deletedTask =
-        tasks.splice(taskIndex, 1)[0];
+        userTasks.splice(taskIndex, 1)[0];
 
-      saveTasks();
+      await prisma.task.deleteMany({
+        where: { id: BigInt(deletedTask.id), ownerId },
+      });
 
       return res.json({
         reply:
@@ -807,7 +1075,7 @@ if (pendingProjectDescription) {
         )
         .trim();
 
-      const task = tasks.find(
+      const task = userTasks.find(
         (item) =>
           item.title.toLowerCase() ===
           title.toLowerCase()
@@ -821,10 +1089,15 @@ if (pendingProjectDescription) {
       }
 
       task.completed = true;
-      task.completedAt =
-        new Date().toISOString();
+      task.completedAt = new Date().toISOString();
 
-      saveTasks();
+      await prisma.task.updateMany({
+        where: { id: BigInt(task.id), ownerId },
+        data: {
+          completed: true,
+          completedAt: task.completedAt,
+        },
+      });
 
       return res.json({
         reply:
@@ -848,14 +1121,14 @@ if (pendingProjectDescription) {
         "list my tasks"
       )
     ) {
-      if (tasks.length === 0) {
+      if (userTasks.length === 0) {
         return res.json({
           reply:
             "You don't have any tasks yet.",
         });
       }
 
-      const taskList = tasks
+      const taskList = userTasks
         .map(
           (task, index) =>
             `${index + 1}. ${task.title} — ${
@@ -869,7 +1142,7 @@ if (pendingProjectDescription) {
       return res.json({
         reply:
           `Here are your tasks:\n${taskList}`,
-        tasks,
+        tasks: userTasks,
       });
     }
 
@@ -912,17 +1185,18 @@ if (pendingProjectDescription) {
         .trim();
 
       if (title) {
-        const task = {
-          id: Date.now(),
-          title,
-          completed: false,
-          createdAt:
-            new Date().toISOString(),
-        };
+        const savedTask = await prisma.task.create({
+          data: {
+            id: BigInt(Date.now()),
+            ownerId,
+            title,
+            completed: false,
+            createdAt: new Date().toISOString(),
+          },
+        });
 
-        tasks.push(task);
-
-        saveTasks();
+        const task = { ...savedTask, id: Number(savedTask.id) };
+        userTasks.push(task);
 
         return res.json({
           reply:
@@ -954,7 +1228,8 @@ if (pendingProjectDescription) {
 
         const project =
           findProjectByName(
-            projectName
+            projectName,
+            userProjects
           );
 
         if (!project) {
@@ -964,20 +1239,22 @@ if (pendingProjectDescription) {
           });
         }
 
-        const projectTask = {
-          id: Date.now(),
-          title: taskTitle,
-          completed: false,
-          output: null,
-          createdAt:
-            new Date().toISOString(),
-        };
+        const savedProjectTask = await prisma.projectTask.create({
+          data: {
+            id: BigInt(Date.now()),
+            projectId: BigInt(project.id),
+            title: taskTitle,
+            completed: false,
+            output: null,
+            createdAt: new Date().toISOString(),
+          },
+        });
 
-        project.tasks.push(
-          projectTask
-        );
-
-        saveProjects();
+        project.tasks.push({
+          ...savedProjectTask,
+          id: Number(savedProjectTask.id),
+          projectId: Number(savedProjectTask.projectId),
+        });
 
         return res.json({
           reply:
@@ -1017,17 +1294,18 @@ if (pendingProjectDescription) {
         });
       }
 
-      const task = {
-        id: Date.now(),
-        title,
-        completed: false,
-        createdAt:
-          new Date().toISOString(),
-      };
+      const savedTask = await prisma.task.create({
+        data: {
+          id: BigInt(Date.now()),
+          ownerId,
+          title,
+          completed: false,
+          createdAt: new Date().toISOString(),
+        },
+      });
 
-      tasks.push(task);
-
-      saveTasks();
+      const task = { ...savedTask, id: Number(savedTask.id) };
+      userTasks.push(task);
 
       return res.json({
         reply:
@@ -1067,7 +1345,8 @@ if (pendingProjectDescription) {
 
       const project =
         findProjectByName(
-          projectName
+          projectName,
+          userProjects
         );
 
       if (!project) {
@@ -1077,10 +1356,12 @@ if (pendingProjectDescription) {
         });
       }
 
-      project.description =
-        description;
+      await prisma.project.updateMany({
+        where: { id: BigInt(project.id), ownerId },
+        data: { description },
+      });
 
-      saveProjects();
+      project.description = description;
 
       return res.json({
         reply:
@@ -1102,7 +1383,7 @@ if (pendingProjectDescription) {
       lowerMessage ===
         "list my projects"
     ) {
-      if (projects.length === 0) {
+      if (userProjects.length === 0) {
         return res.json({
           reply:
             "You don't have any projects yet.",
@@ -1110,7 +1391,7 @@ if (pendingProjectDescription) {
         });
       }
 
-      const projectList = projects
+      const projectList = userProjects
         .map((project, index) => {
           const {
             total,
@@ -1142,7 +1423,7 @@ if (pendingProjectDescription) {
       return res.json({
         reply:
           `Your Projects:\n\n${projectList}`,
-        projects,
+        projects: userProjects,
       });
     }
 
@@ -1179,7 +1460,8 @@ if (pendingProjectDescription) {
 
       const project =
         findProjectByName(
-          projectName
+          projectName,
+          userProjects
         );
 
       if (!project) {
@@ -1276,12 +1558,13 @@ if (pendingProjectDescription) {
       if (isFinalDeliveryCommand) {
         project =
           findProjectMentionedInMessage(
-            message
+            message,
+            userProjects
           );
 
         if (!project) {
           project =
-            getMostRecentActiveProject();
+            getMostRecentActiveProject(userProjects);
         }
       } else {
         let projectName = message
@@ -1294,16 +1577,17 @@ if (pendingProjectDescription) {
 
         project =
           findProjectByName(
-            projectName
+            projectName,
+            userProjects
           );
 
         // If only one project exists,
         // automatically use it.
         if (
           !project &&
-          projects.length === 1
+          userProjects.length === 1
         ) {
-          project = projects[0];
+          project = userProjects[0];
         }
 
         // Otherwise use the project
@@ -1311,7 +1595,8 @@ if (pendingProjectDescription) {
         if (!project) {
           project =
             findProjectMentionedInMessage(
-              message
+              message,
+              userProjects
             );
         }
       }
@@ -1451,7 +1736,7 @@ if (pendingProjectDescription) {
       // ------------------------------------------------------
 
       const taskResponse =
-        await ai.models.generateContent({
+        await generateContentWithRetry({
           model: GEMINI_MODEL,
 
           systemInstruction:
@@ -1527,7 +1812,28 @@ if (pendingProjectDescription) {
           "active";
       }
 
-      saveProjects();
+      await prisma.projectTask.updateMany({
+        where: {
+          id: BigInt(nextTask.id),
+          projectId: BigInt(project.id),
+        },
+        data: {
+          output: cleanOutput,
+          completed: nextTask.completed,
+          completedAt: nextTask.completedAt || null,
+        },
+      });
+
+      await prisma.project.updateMany({
+        where: {
+          id: BigInt(project.id),
+          ownerId,
+        },
+        data: {
+          status: project.status,
+          completedAt: project.completedAt || null,
+        },
+      });
 
       // ------------------------------------------------------
       // Progress
@@ -1599,17 +1905,19 @@ if (pendingProjectDescription) {
 
       let project =
         findProjectByName(
-          projectName
+          projectName,
+          userProjects
         );
 
-      if (!project && projects.length === 1) {
-        project = projects[0];
+      if (!project && userProjects.length === 1) {
+        project = userProjects[0];
       }
 
       if (!project) {
         project =
           findProjectMentionedInMessage(
-            message
+            message,
+            userProjects
           );
       }
 
@@ -1681,7 +1989,8 @@ if (pendingProjectDescription) {
 
       const project =
         findProjectByName(
-          projectName
+          projectName,
+          userProjects
         );
 
       if (!project) {
@@ -1765,7 +2074,8 @@ if (pendingProjectDescription) {
 
       const project =
         findProjectByName(
-          projectName
+          projectName,
+          userProjects
         );
 
       if (!project) {
@@ -1806,18 +2116,35 @@ if (pendingProjectDescription) {
           project
         );
 
-      if (
-        total > 0 &&
-        completed === total
-      ) {
-        project.status =
-          "completed";
-
-        project.completedAt =
-          new Date().toISOString();
+      if (total > 0 && completed === total) {
+        project.status = "completed";
+        project.completedAt = new Date().toISOString();
+      } else {
+        project.status = "active";
+        project.completedAt = null;
       }
 
-      saveProjects();
+      await prisma.projectTask.updateMany({
+        where: {
+          id: BigInt(task.id),
+          projectId: BigInt(project.id),
+        },
+        data: {
+          completed: true,
+          completedAt: task.completedAt,
+        },
+      });
+
+      await prisma.project.updateMany({
+        where: {
+          id: BigInt(project.id),
+          ownerId,
+        },
+        data: {
+          status: project.status,
+          completedAt: project.completedAt,
+        },
+      });
 
       return res.json({
         reply:
@@ -1865,7 +2192,7 @@ if (
   }
 
   const project =
-    findProjectByName(projectName);
+    findProjectByName(projectName, userProjects);
 
   if (!project) {
     return res.json({
@@ -1921,7 +2248,7 @@ Return ONLY a numbered list like:
 6. Task`;
 
   const planningResponse =
-    await ai.models.generateContent({
+    await generateContentWithRetry({
       model: GEMINI_MODEL,
 
       systemInstruction:
@@ -1957,28 +2284,37 @@ Return ONLY a numbered list like:
     });
   }
 
-  project.tasks =
-    planTasks.map(
-      (title, index) => ({
-        id:
-          Date.now() + index,
+  const createdAt = new Date().toISOString();
+  const plannedTasks = planTasks.map((title, index) => ({
+    id: Date.now() + index,
+    title,
+    completed: false,
+    output: null,
+    dueDate: null,
+    createdAt,
+  }));
 
-        title,
-
+  await prisma.$transaction([
+    prisma.projectTask.createMany({
+      data: plannedTasks.map((task) => ({
+        id: BigInt(task.id),
+        projectId: BigInt(project.id),
+        title: task.title,
         completed: false,
-
         output: null,
-
         dueDate: null,
+        createdAt: task.createdAt,
+      })),
+    }),
+    prisma.project.updateMany({
+      where: { id: BigInt(project.id), ownerId },
+      data: { status: "active", completedAt: null },
+    }),
+  ]);
 
-        createdAt:
-          new Date().toISOString(),
-      })
-    );
-
+  project.tasks = plannedTasks;
   project.status = "active";
-
-  saveProjects();
+  project.completedAt = null;
 
   const taskList =
     project.tasks
@@ -2067,48 +2403,35 @@ if (
 
   // ----------------------------------------------------------
   // Check for duplicate project
-  // ----------------------------------------------------------
 
-  const existingProject =
-    findProjectByName(
-      projectName
-    );
+  const existingProject = findProjectByName(projectName, userProjects);
 
   if (existingProject) {
     return res.json({
-      reply:
-        `A project called "${projectName}" already exists.`,
-      project:
-        existingProject,
+      reply: `A project called "${projectName}" already exists.`,
+      project: existingProject,
     });
   }
 
-  // ----------------------------------------------------------
-  // Create project
-  // ----------------------------------------------------------
+  // Create project in PostgreSQL
 
-  const project = {
-    id: Date.now(),
+  const createdProject = await prisma.project.create({
+    data: {
+      id: BigInt(Date.now()),
+      ownerId,
+      name: projectName,
+      description,
+      context: "",
+      status: "active",
+      createdAt: new Date().toISOString(),
+      completedAt: null,
+    },
+    include: { tasks: true },
+  });
 
-    name: projectName,
+  const project = serializeProject(createdProject);
+  userProjects.push(project);
 
-    description,
-
-    context: "",
-
-    status: "active",
-
-    tasks: [],
-
-    createdAt:
-      new Date().toISOString(),
-  };
-
-  projects.push(project);
-
-  saveProjects();
-
-  // ----------------------------------------------------------
   // Response
   // ----------------------------------------------------------
 
@@ -2123,9 +2446,18 @@ if (
     });
   }
 
-  pendingProjectDescription = {
-  projectId: project.id,
-};
+  await prisma.userSessionState.upsert({
+  where: { userId: ownerId },
+  create: {
+    userId: ownerId,
+    pendingProjectId: BigInt(project.id),
+    pendingProjectDescription: null,
+  },
+  update: {
+    pendingProjectId: BigInt(project.id),
+    pendingProjectDescription: null,
+  },
+});
 
 return res.json({
   reply:
@@ -2140,24 +2472,46 @@ return res.json({
     // NORMAL AI CHAT
     // ========================================================
 
-    conversationHistory.push({
-      role: "user",
-      parts: [
-        {
-          text: message,
+    let conversation = await prisma.conversation.findFirst({
+      where: { userId: ownerId },
+      orderBy: { updatedAt: "desc" },
+      include: {
+        messages: {
+          orderBy: { createdAt: "asc" },
         },
-      ],
+      },
     });
 
-    console.log(
-      "MEMORY:",
-      JSON.stringify(
-        conversationHistory
-      )
-    );
+    if (!conversation) {
+      conversation = await prisma.conversation.create({
+        data: {
+          userId: ownerId,
+          title: message.trim().slice(0, 80),
+        },
+        include: { messages: true },
+      });
+    }
+
+    const conversationHistory = conversation.messages.map((item) => ({
+      role: item.role,
+      parts: [{ text: item.content }],
+    }));
+
+    await prisma.chatMessage.create({
+      data: {
+        conversationId: conversation.id,
+        role: "user",
+        content: message,
+      },
+    });
+
+    conversationHistory.push({
+      role: "user",
+      parts: [{ text: message }],
+    });
 
     const response =
-      await ai.models.generateContent({
+      await generateContentWithRetry({
         model: GEMINI_MODEL,
 
         systemInstruction:
@@ -2172,13 +2526,17 @@ return res.json({
           conversationHistory,
       });
 
-    conversationHistory.push({
-      role: "model",
-      parts: [
-        {
-          text: response.text,
-        },
-      ],
+    await prisma.chatMessage.create({
+      data: {
+        conversationId: conversation.id,
+        role: "model",
+        content: response.text || "",
+      },
+    });
+
+    await prisma.conversation.update({
+      where: { id: conversation.id },
+      data: { updatedAt: new Date() },
     });
 
     return res.json({
@@ -2197,10 +2555,25 @@ return res.json({
     });
   }
 
+  // Temporary Gemini service outage
+  const errorMessage = String(error?.message || "");
+  const isTemporaryServiceError =
+    error?.status === 503 ||
+    /"code"\s*:\s*503|"status"\s*:\s*"UNAVAILABLE"|high demand|overloaded/i.test(errorMessage);
+
+  if (isTemporaryServiceError) {
+    return res.status(503).json({
+      reply:
+        "Assistly's AI service is temporarily busy. " +
+        "Your request could not be completed. Please try again shortly.",
+      error: "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
+    });
+  }
+
   // Other Gemini/API errors
   return res.status(500).json({
     reply: "Assistly ran into an AI service error. Please try again.",
-    error: error?.message || "Unknown error",
+    error: "AI_SERVICE_ERROR",
   });
 }
 });

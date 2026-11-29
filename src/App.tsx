@@ -1,5 +1,14 @@
 import { useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import "./App.css";
+
+type AuthUser = {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+};
 
 type Message = {
   role: "user" | "assistant";
@@ -7,6 +16,12 @@ type Message = {
 };
 
 function App() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authError, setAuthError] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
    const [view, setView] = useState<
   "chat" | "projects" | "project" | "tasks" | "calendar"
 >("chat");
@@ -36,7 +51,21 @@ const [projects, setProjects] = useState<
 >([]);
 
 useEffect(() => {
-  if (view !== "tasks") return;
+  fetch("/api/auth/me")
+    .then(async (response) => {
+      if (!response.ok) {
+        setUser(null);
+        return;
+      }
+      const data = await response.json();
+      setUser(data.user);
+    })
+    .catch(() => setUser(null))
+    .finally(() => setAuthChecking(false));
+}, []);
+
+useEffect(() => {
+  if (!user || view !== "tasks") return;
 
   fetch("/api/tasks")
     .then((response) => response.json())
@@ -46,9 +75,9 @@ useEffect(() => {
     .catch((error) => {
       console.error("Could not load tasks:", error);
     });
-}, [view]);
+}, [view, user]);
 useEffect(() => {
-  if (view !== "projects") return;
+  if (!user || view !== "projects") return;
 
   fetch("/api/projects")
     .then((response) => response.json())
@@ -58,7 +87,54 @@ useEffect(() => {
     .catch((error) => {
       console.error("Could not load projects:", error);
     });
-}, [view]);
+}, [view, user]);
+  const handleLogin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (authLoading) return;
+
+    setAuthLoading(true);
+    setAuthError("");
+
+    try {
+      const response = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Login failed.");
+      }
+
+      setUser(data.user);
+      setPassword("");
+    } catch (error) {
+      setAuthError(
+        error instanceof Error ? error.message : "Login failed."
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch (error) {
+      console.error("Logout failed:", error);
+    }
+
+    setUser(null);
+    setMessages([]);
+    setTasks([]);
+    setProjects([]);
+    setPassword("");
+    setAuthError("");
+    setView("chat");
+  };
+
   const sendMessage = async () => {
     const trimmedMessage = message.trim();
 
@@ -114,6 +190,37 @@ useEffect(() => {
     }
   };
 
+  if (authChecking) {
+    return (
+      <div className="auth-screen">
+        <div className="auth-card">
+          <h1>Assistly</h1>
+          <p>Checking your session...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="auth-screen">
+        <form className="auth-card" onSubmit={handleLogin}>
+          <h1>Assistly</h1>
+          <p>Your business. Powered by AI.</p>
+          <h2>Welcome back</h2>
+          <label htmlFor="login-email">Email</label>
+          <input id="login-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" />
+          <label htmlFor="login-password">Password</label>
+          <input id="login-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} required autoComplete="current-password" />
+          {authError && <p className="auth-error">{authError}</p>}
+          <button className="auth-submit" type="submit" disabled={authLoading}>
+            {authLoading ? "Signing in..." : "Sign in"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="app">
     <nav className="sidebar">
@@ -153,9 +260,15 @@ useEffect(() => {
           <p>Your business. Powered by AI.</p>
         </div>
 
-        <div className="status">
-          <span className="status-dot"></span>
-          Online
+        <div className="header-account">
+          <div className="status">
+            <span className="status-dot"></span>
+            Online
+          </div>
+          <span className="account-name">{user.name}</span>
+          <button className="logout-button" onClick={handleLogout}>
+            Sign out
+          </button>
         </div>
       </header>
 
@@ -502,7 +615,13 @@ useEffect(() => {
                 </div>
 
                 <div className="message-text">
-                  {item.text}
+                  {item.role === "assistant" ? (
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      {item.text}
+                    </ReactMarkdown>
+                  ) : (
+                    item.text
+                  )}
                 </div>
               </div>
             ))}

@@ -25,3 +25,6 @@ dist-ssr
 
 .env
 server/.env
+
+# Development backup snapshots
+*.backup
