@@ -2497,14 +2497,6 @@ return res.json({
       parts: [{ text: item.content }],
     }));
 
-    await prisma.chatMessage.create({
-      data: {
-        conversationId: conversation.id,
-        role: "user",
-        content: message,
-      },
-    });
-
     conversationHistory.push({
       role: "user",
       parts: [{ text: message }],
@@ -2526,18 +2518,26 @@ return res.json({
           conversationHistory,
       });
 
-    await prisma.chatMessage.create({
-      data: {
-        conversationId: conversation.id,
-        role: "model",
-        content: response.text || "",
-      },
-    });
-
-    await prisma.conversation.update({
-      where: { id: conversation.id },
-      data: { updatedAt: new Date() },
-    });
+    await prisma.$transaction([
+      prisma.chatMessage.create({
+        data: {
+          conversationId: conversation.id,
+          role: "user",
+          content: message,
+        },
+      }),
+      prisma.chatMessage.create({
+        data: {
+          conversationId: conversation.id,
+          role: "model",
+          content: response.text || "",
+        },
+      }),
+      prisma.conversation.update({
+        where: { id: conversation.id },
+        data: { updatedAt: new Date() },
+      }),
+    ]);
 
     return res.json({
       reply: response.text,
