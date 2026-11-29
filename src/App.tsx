@@ -65,6 +65,47 @@ useEffect(() => {
 }, []);
 
 useEffect(() => {
+  if (!user) {
+    setMessages([]);
+    return;
+  }
+
+  let cancelled = false;
+
+  fetch("/api/conversations/latest")
+    .then(async (response) => {
+      if (!response.ok) {
+        throw new Error("Could not load chat history.");
+      }
+      return response.json();
+    })
+    .then((data) => {
+      if (cancelled) return;
+
+      const savedMessages: { role: string; text: string }[] =
+        Array.isArray(data.conversation?.messages)
+          ? data.conversation.messages
+          : [];
+
+      setMessages(
+        savedMessages
+          .filter((item) => item.role === "user" || item.role === "model" || item.role === "assistant")
+          .map((item) => ({
+            role: item.role === "user" ? "user" : "assistant",
+            text: item.text,
+          }))
+      );
+    })
+    .catch((error) => {
+      console.error("Could not load chat history:", error);
+    });
+
+  return () => {
+    cancelled = true;
+  };
+}, [user]);
+
+useEffect(() => {
   if (!user || view !== "tasks") return;
 
   fetch("/api/tasks")

@@ -430,6 +430,35 @@ app.get("/api/projects", requireAuth, async (req, res) => {
   }
 });
 
+app.get("/api/conversations/latest", requireAuth, async (req, res) => {
+  try {
+    const conversation = await prisma.conversation.findFirst({
+      where: { userId: req.user.id },
+      orderBy: { updatedAt: "desc" },
+      include: {
+        messages: { orderBy: { createdAt: "asc" } },
+      },
+    });
+
+    return res.json({
+      conversation: conversation
+        ? {
+            id: conversation.id,
+            messages: conversation.messages.map((item) => ({
+              role: item.role,
+              text: item.content,
+            })),
+          }
+        : null,
+    });
+  } catch (error) {
+    console.error("Conversation retrieval failed:", error);
+    return res.status(500).json({
+      error: "Could not load conversation history.",
+    });
+  }
+});
+
 // ============================================================
 // TASK API
 // ============================================================
