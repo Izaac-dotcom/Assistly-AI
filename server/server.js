@@ -9,6 +9,7 @@ const helmet = require("helmet");
 const { GoogleGenAI } = require("@google/genai");
 const { PrismaClient } = require("@prisma/client");
 const { createAuthModule } = require("./auth");
+const { createGeminiRetry } = require("./geminiRetry");
 
 const app = express();
 const PORT = 3001;
@@ -97,40 +98,7 @@ const ai = new GoogleGenAI({
   apiKey: process.env.AI_API_KEY,
 });
 
-// Retry temporary Gemini service and network errors.
-async function generateContentWithRetry(request, maxAttempts = 3) {
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await ai.models.generateContent(request);
-    } catch (error) {
-      const message = String(error?.message || "");
-      const code = String(error?.code || error?.cause?.code || "");
-      const status = Number(error?.status || error?.cause?.status || 0);
-
-      const quotaExhausted =
-        /quota exceeded|billing|insufficient quota|resource exhausted/i.test(message);
-
-      const retryable =
-        !quotaExhausted &&
-        (
-          [500, 502, 503, 504].includes(status) ||
-          /UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(message) ||
-          /UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN/i.test(code)
-        );
-
-      if (!retryable || attempt === maxAttempts) {
-        throw error;
-      }
-
-      const delay = 1000 * (2 ** (attempt - 1));
-      console.warn(
-        `Gemini request failed (attempt ${attempt}/${maxAttempts}). Retrying in ${delay}ms.`
-      );
-
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-}
+const generateContentWithRetry = createGeminiRetry((request) => ai.models.generateContent(request));
 console.log(
   "API key loaded:",
   !!process.env.AI_API_KEY
