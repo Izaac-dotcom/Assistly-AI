@@ -411,12 +411,12 @@ app.get("/api/conversations/latest", requireAuth, async (req, res) => {
     return res.json({
       conversation: conversation
         ? {
-            id: conversation.id,
-            messages: conversation.messages.map((item) => ({
-              role: item.role,
-              text: item.content,
-            })),
-          }
+          id: conversation.id,
+          messages: conversation.messages.map((item) => ({
+            role: item.role,
+            text: item.content,
+          })),
+        }
         : null,
     });
   } catch (error) {
@@ -615,7 +615,7 @@ app.patch(
 // ============================================================
 
 app.post("/api/chat", requireAuth, async (req, res) => {
-  const { message } = req.body;
+  const { message, conversationId } = req.body;
 
   if (!message || !message.trim()) {
     return res.json({
@@ -626,7 +626,7 @@ app.post("/api/chat", requireAuth, async (req, res) => {
   const lowerMessage = message
     .toLowerCase()
     .trim();
-// ========================================================
+  // ========================================================
   try {
     const ownerId = req.user.id;
 
@@ -1128,10 +1128,9 @@ app.post("/api/chat", requireAuth, async (req, res) => {
       const taskList = userTasks
         .map(
           (task, index) =>
-            `${index + 1}. ${task.title} — ${
-              task.completed
-                ? "Completed"
-                : "Not completed"
+            `${index + 1}. ${task.title} — ${task.completed
+              ? "Completed"
+              : "Not completed"
             }`
         )
         .join("\n");
@@ -1374,11 +1373,11 @@ app.post("/api/chat", requireAuth, async (req, res) => {
 
     if (
       lowerMessage ===
-        "show my projects" ||
+      "show my projects" ||
       lowerMessage ===
-        "view my projects" ||
+      "view my projects" ||
       lowerMessage ===
-        "list my projects"
+      "list my projects"
     ) {
       if (userProjects.length === 0) {
         return res.json({
@@ -1662,9 +1661,8 @@ app.post("/api/chat", requireAuth, async (req, res) => {
         `${nextTask.title}\n\n` +
 
         `PREVIOUS COMPLETED WORK:\n` +
-        `${
-          completedTaskHistory ||
-          "No previous completed task outputs are available."
+        `${completedTaskHistory ||
+        "No previous completed task outputs are available."
         }\n\n`;
 
       if (isFinalDeliveryTask) {
@@ -2017,10 +2015,9 @@ app.post("/api/chat", requireAuth, async (req, res) => {
         project.tasks
           .map(
             (task, index) =>
-              `${index + 1}. ${task.title} — ${
-                task.completed
-                  ? "Completed"
-                  : "Not completed"
+              `${index + 1}. ${task.title} — ${task.completed
+                ? "Completed"
+                : "Not completed"
               }`
           )
           .join("\n");
@@ -2156,38 +2153,38 @@ app.post("/api/chat", requireAuth, async (req, res) => {
       });
     }
 
-// CREATE AND PLAN PROJECT
-// ============================================================
+    // CREATE AND PLAN PROJECT
+    // ============================================================
 
-const requestMatch = message.match(
-  /^(?:please\s+)?(?:create|make|build|generate)\s+(?:a\s+)?(?:(?:short|simple|detailed|quick)\s+)?project\s+plan\s+(?:for|to)\s+(.+?)[.!?]*$/i
-);
+    const requestMatch = message.match(
+      /^(?:please\s+)?(?:create|make|build|generate)\s+(?:a\s+)?(?:(?:short|simple|detailed|quick)\s+)?project\s+plan\s+(?:for|to)\s+(.+?)[.!?]*$/i
+    );
 
-if (requestMatch) {
-  const countMatch = message.match(/\b(\d{1,2})\s+tasks?\b/i);
-  const taskCount = countMatch ? Number(countMatch[1]) : 6;
+    if (requestMatch) {
+      const countMatch = message.match(/\b(\d{1,2})\s+tasks?\b/i);
+      const taskCount = countMatch ? Number(countMatch[1]) : 6;
 
-  if (taskCount < 1 || taskCount > 20) {
-    return res.json({
-      reply: "Please request between 1 and 20 tasks.",
-    });
-  }
+      if (taskCount < 1 || taskCount > 20) {
+        return res.json({
+          reply: "Please request between 1 and 20 tasks.",
+        });
+      }
 
-  const description = requestMatch[1]
-    .replace(/\bwith\s+\d{1,2}\s+tasks?\b/i, "")
-    .trim();
+      const description = requestMatch[1]
+        .replace(/\bwith\s+\d{1,2}\s+tasks?\b/i, "")
+        .trim();
 
-  if (!description) {
-    return res.json({
-      reply: "What should the project be about?",
-    });
-  }
+      if (!description) {
+        return res.json({
+          reply: "What should the project be about?",
+        });
+      }
 
-  const planningResponse = await generateContentWithRetry({
-    model: GEMINI_MODEL,
-    systemInstruction:
-      "You are Assistly AI. Return valid JSON only.",
-    contents: `Create a practical project plan for: ${description}
+      const planningResponse = await generateContentWithRetry({
+        model: GEMINI_MODEL,
+        systemInstruction:
+          "You are Assistly AI. Return valid JSON only.",
+        contents: `Create a practical project plan for: ${description}
 
 Create exactly ${taskCount} specific, logically ordered tasks.
 
@@ -2195,154 +2192,154 @@ Return only this JSON:
 {"projectName":"Project name","tasks":["Task 1","Task 2"]}
 
 The tasks array must contain exactly ${taskCount} task titles.`,
-  });
+      });
 
-  const planningText = (planningResponse.text || "")
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "")
-    .trim();
+      const planningText = (planningResponse.text || "")
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/, "")
+        .trim();
 
-  let plan;
+      let plan;
 
-  try {
-    plan = JSON.parse(planningText);
-  } catch {
-    return res.status(500).json({
-      reply: "I couldn't create a valid project plan. Please try again.",
-    });
-  }
+      try {
+        plan = JSON.parse(planningText);
+      } catch {
+        return res.status(500).json({
+          reply: "I couldn't create a valid project plan. Please try again.",
+        });
+      }
 
-  if (!plan || typeof plan !== "object" || Array.isArray(plan)) {
-    return res.status(500).json({ reply: "The generated project plan was invalid. Please try again." });
-  }
+      if (!plan || typeof plan !== "object" || Array.isArray(plan)) {
+        return res.status(500).json({ reply: "The generated project plan was invalid. Please try again." });
+      }
 
-  const projectName = typeof plan.projectName === "string" ? plan.projectName.trim() : "";
-  const taskTitles = Array.isArray(plan.tasks)
-    ? plan.tasks.map((task) => typeof task === "string" ? task.trim() : "")
-    : [];
+      const projectName = typeof plan.projectName === "string" ? plan.projectName.trim() : "";
+      const taskTitles = Array.isArray(plan.tasks)
+        ? plan.tasks.map((task) => typeof task === "string" ? task.trim() : "")
+        : [];
 
-  if (
-    !projectName ||
-    taskTitles.length !== taskCount ||
-    taskTitles.some((task) => !task)
-  ) {
-    return res.status(500).json({
-      reply: "The generated plan didn't contain the requested number of tasks. Please try again.",
-    });
-  }
+      if (
+        !projectName ||
+        taskTitles.length !== taskCount ||
+        taskTitles.some((task) => !task)
+      ) {
+        return res.status(500).json({
+          reply: "The generated plan didn't contain the requested number of tasks. Please try again.",
+        });
+      }
 
-  const existingProject = findProjectByName(
-    projectName,
-    userProjects
-  );
+      const existingProject = findProjectByName(
+        projectName,
+        userProjects
+      );
 
-  if (existingProject) {
-    return res.json({
-      reply: `A project called "${projectName}" already exists.`,
-      project: existingProject,
-    });
-  }
+      if (existingProject) {
+        return res.json({
+          reply: `A project called "${projectName}" already exists.`,
+          project: existingProject,
+        });
+      }
 
-  const createdAt = new Date().toISOString();
-  const projectId = BigInt(Date.now());
+      const createdAt = new Date().toISOString();
+      const projectId = BigInt(Date.now());
 
-  const savedProject = await prisma.$transaction(async (tx) => {
-    await tx.project.create({
-      data: {
-        id: projectId,
-        ownerId,
-        name: projectName,
-        description,
-        context: "",
-        status: "active",
-        createdAt,
-        completedAt: null,
-      },
-    });
+      const savedProject = await prisma.$transaction(async (tx) => {
+        await tx.project.create({
+          data: {
+            id: projectId,
+            ownerId,
+            name: projectName,
+            description,
+            context: "",
+            status: "active",
+            createdAt,
+            completedAt: null,
+          },
+        });
 
-    await tx.projectTask.createMany({
-      data: taskTitles.map((title, index) => ({
-        id: projectId + BigInt(index + 1),
-        projectId,
-        title,
-        completed: false,
-        output: null,
-        dueDate: null,
-        createdAt,
-      })),
-    });
+        await tx.projectTask.createMany({
+          data: taskTitles.map((title, index) => ({
+            id: projectId + BigInt(index + 1),
+            projectId,
+            title,
+            completed: false,
+            output: null,
+            dueDate: null,
+            createdAt,
+          })),
+        });
 
-    return tx.project.findUnique({
-      where: { id: projectId },
-      include: { tasks: true },
-    });
-  });
+        return tx.project.findUnique({
+          where: { id: projectId },
+          include: { tasks: true },
+        });
+      });
 
-  const project = serializeProject(savedProject);
-  userProjects.push(project);
+      const project = serializeProject(savedProject);
+      userProjects.push(project);
 
-  return res.json({
-    reply: `I've created "${project.name}" with ${taskCount} tasks. You can find it in Projects.`,
-    project,
-  });
-}
+      return res.json({
+        reply: `I've created "${project.name}" with ${taskCount} tasks. You can find it in Projects.`,
+        project,
+      });
+    }
 
     // ============================================================
-// PLAN PROJECT
-// ============================================================
+    // PLAN PROJECT
+    // ============================================================
 
-if (
-  lowerMessage.startsWith("plan my project") ||
-  lowerMessage.startsWith("plan the project") ||
-  lowerMessage.startsWith("plan project")
-) {
-  const projectName = message
-    .replace(
-      /^plan my project[:\s]*/i,
-      ""
-    )
-    .replace(
-      /^plan the project[:\s]*/i,
-      ""
-    )
-    .replace(
-      /^plan project[:\s]*/i,
-      ""
-    )
-    .replace(/[.!?]+$/, "")
-    .trim();
+    if (
+      lowerMessage.startsWith("plan my project") ||
+      lowerMessage.startsWith("plan the project") ||
+      lowerMessage.startsWith("plan project")
+    ) {
+      const projectName = message
+        .replace(
+          /^plan my project[:\s]*/i,
+          ""
+        )
+        .replace(
+          /^plan the project[:\s]*/i,
+          ""
+        )
+        .replace(
+          /^plan project[:\s]*/i,
+          ""
+        )
+        .replace(/[.!?]+$/, "")
+        .trim();
 
-  if (!projectName) {
-    return res.json({
-      reply:
-        "Which project would you like me to plan?",
-    });
-  }
+      if (!projectName) {
+        return res.json({
+          reply:
+            "Which project would you like me to plan?",
+        });
+      }
 
-  const project =
-    findProjectByName(projectName, userProjects);
+      const project =
+        findProjectByName(projectName, userProjects);
 
-  if (!project) {
-    return res.json({
-      reply:
-        `I couldn't find a project called "${projectName}".`,
-    });
-  }
+      if (!project) {
+        return res.json({
+          reply:
+            `I couldn't find a project called "${projectName}".`,
+        });
+      }
 
-  if (project.tasks.length > 0) {
-    return res.json({
-      reply:
-        `The "${project.name}" project already has ${project.tasks.length} task(s). I won't overwrite them.`,
-      project,
-    });
-  }
+      if (project.tasks.length > 0) {
+        return res.json({
+          reply:
+            `The "${project.name}" project already has ${project.tasks.length} task(s). I won't overwrite them.`,
+          project,
+        });
+      }
 
-  // ----------------------------------------------------------
-  // Ask Gemini to create a project-specific plan
-  // ----------------------------------------------------------
+      // ----------------------------------------------------------
+      // Ask Gemini to create a project-specific plan
+      // ----------------------------------------------------------
 
-  const planningPrompt =
-    `You are Assistly AI, an AI employee planning a project.
+      const planningPrompt =
+        `You are Assistly AI, an AI employee planning a project.
 
 PROJECT NAME:
 ${project.name}
@@ -2375,240 +2372,262 @@ Return ONLY a numbered list like:
 5. Task
 6. Task`;
 
-  const planningResponse =
-    await generateContentWithRetry({
-      model: GEMINI_MODEL,
+      const planningResponse =
+        await generateContentWithRetry({
+          model: GEMINI_MODEL,
 
-      systemInstruction:
-        "You are Assistly AI, an AI employee that creates practical project plans.",
+          systemInstruction:
+            "You are Assistly AI, an AI employee that creates practical project plans.",
 
-      contents: planningPrompt,
-    });
+          contents: planningPrompt,
+        });
 
-  const planningText =
-    planningResponse.text || "";
+      const planningText =
+        planningResponse.text || "";
 
-  // ----------------------------------------------------------
-  // Convert Gemini's numbered list into project tasks
-  // ----------------------------------------------------------
+      // ----------------------------------------------------------
+      // Convert Gemini's numbered list into project tasks
+      // ----------------------------------------------------------
 
-  const planTasks = planningText
-    .split("\n")
-    .map((line) =>
-      line
-        .replace(
-          /^\s*\d+[\).\:-]\s*/,
-          ""
+      const planTasks = planningText
+        .split("\n")
+        .map((line) =>
+          line
+            .replace(
+              /^\s*\d+[\).\:-]\s*/,
+              ""
+            )
+            .trim()
         )
-        .trim()
-    )
-    .filter(Boolean)
-    .slice(0, 6);
+        .filter(Boolean)
+        .slice(0, 6);
 
-  if (planTasks.length === 0) {
-    return res.status(500).json({
-      reply:
-        "I couldn't create a project plan right now. Please try again.",
-    });
-  }
+      if (planTasks.length === 0) {
+        return res.status(500).json({
+          reply:
+            "I couldn't create a project plan right now. Please try again.",
+        });
+      }
 
-  const createdAt = new Date().toISOString();
-  const plannedTasks = planTasks.map((title, index) => ({
-    id: Date.now() + index,
-    title,
-    completed: false,
-    output: null,
-    dueDate: null,
-    createdAt,
-  }));
-
-  await prisma.$transaction([
-    prisma.projectTask.createMany({
-      data: plannedTasks.map((task) => ({
-        id: BigInt(task.id),
-        projectId: BigInt(project.id),
-        title: task.title,
+      const createdAt = new Date().toISOString();
+      const plannedTasks = planTasks.map((title, index) => ({
+        id: Date.now() + index,
+        title,
         completed: false,
         output: null,
         dueDate: null,
-        createdAt: task.createdAt,
-      })),
-    }),
-    prisma.project.updateMany({
-      where: { id: BigInt(project.id), ownerId },
-      data: { status: "active", completedAt: null },
-    }),
-  ]);
+        createdAt,
+      }));
 
-  project.tasks = plannedTasks;
-  project.status = "active";
-  project.completedAt = null;
+      await prisma.$transaction([
+        prisma.projectTask.createMany({
+          data: plannedTasks.map((task) => ({
+            id: BigInt(task.id),
+            projectId: BigInt(project.id),
+            title: task.title,
+            completed: false,
+            output: null,
+            dueDate: null,
+            createdAt: task.createdAt,
+          })),
+        }),
+        prisma.project.updateMany({
+          where: { id: BigInt(project.id), ownerId },
+          data: { status: "active", completedAt: null },
+        }),
+      ]);
 
-  const taskList =
-    project.tasks
-      .map(
-        (task, index) =>
-          `${index + 1}. ${task.title}`
-      )
-      .join("\n");
+      project.tasks = plannedTasks;
+      project.status = "active";
+      project.completedAt = null;
 
-  return res.json({
-    reply:
-      `I've created a project-specific plan for "${project.name}".\n\n` +
-      `Tasks:\n${taskList}`,
+      const taskList =
+        project.tasks
+          .map(
+            (task, index) =>
+              `${index + 1}. ${task.title}`
+          )
+          .join("\n");
 
-    project,
-  });
-}
+      return res.json({
+        reply:
+          `I've created a project-specific plan for "${project.name}".\n\n` +
+          `Tasks:\n${taskList}`,
+
+        project,
+      });
+    }
 
     // ============================================================
-// CREATE PROJECT
-// ============================================================
+    // CREATE PROJECT
+    // ============================================================
 
-if (
-  lowerMessage.startsWith("create a project") ||
-  lowerMessage.startsWith("create project") ||
-  lowerMessage.startsWith("start a project") ||
-  lowerMessage.startsWith("start project")
-) {
-  let projectText = message
-    .replace(
-      /^create a project(?:\s+called)?[:\s]*/i,
-      ""
-    )
-    .replace(
-      /^create project(?:\s+called)?[:\s]*/i,
-      ""
-    )
-    .replace(
-      /^start a project(?:\s+called)?[:\s]*/i,
-      ""
-    )
-    .replace(
-      /^start project(?:\s+called)?[:\s]*/i,
-      ""
-    )
-    .replace(/[.!?]+$/, "")
-    .trim();
+    if (
+      lowerMessage.startsWith("create a project") ||
+      lowerMessage.startsWith("create project") ||
+      lowerMessage.startsWith("start a project") ||
+      lowerMessage.startsWith("start project")
+    ) {
+      let projectText = message
+        .replace(
+          /^create a project(?:\s+called)?[:\s]*/i,
+          ""
+        )
+        .replace(
+          /^create project(?:\s+called)?[:\s]*/i,
+          ""
+        )
+        .replace(
+          /^start a project(?:\s+called)?[:\s]*/i,
+          ""
+        )
+        .replace(
+          /^start project(?:\s+called)?[:\s]*/i,
+          ""
+        )
+        .replace(/[.!?]+$/, "")
+        .trim();
 
-  if (!projectText) {
-    return res.json({
-      reply:
-        "What would you like to name the project?",
-    });
-  }
+      if (!projectText) {
+        return res.json({
+          reply:
+            "What would you like to name the project?",
+        });
+      }
 
-  // ----------------------------------------------------------
-  // Extract project name and optional description
-  // ----------------------------------------------------------
+      // ----------------------------------------------------------
+      // Extract project name and optional description
+      // ----------------------------------------------------------
 
-  let projectName = projectText;
-  let description = "";
+      let projectName = projectText;
+      let description = "";
 
-  const descriptionMatch =
-    projectText.match(
-      /^(.+?)\s+(?:to|for|about|that|which)\s+(.+)$/i
-    );
+      const descriptionMatch =
+        projectText.match(
+          /^(.+?)\s+(?:to|for|about|that|which)\s+(.+)$/i
+        );
 
-  if (descriptionMatch) {
-    projectName =
-      descriptionMatch[1].trim();
+      if (descriptionMatch) {
+        projectName =
+          descriptionMatch[1].trim();
 
-    description =
-      descriptionMatch[2].trim();
-  }
+        description =
+          descriptionMatch[2].trim();
+      }
 
-  // Remove trailing punctuation
-  projectName =
-    projectName
-      .replace(/[.!?]+$/, "")
-      .trim();
+      // Remove trailing punctuation
+      projectName =
+        projectName
+          .replace(/[.!?]+$/, "")
+          .trim();
 
-  description =
-    description
-      .replace(/[.!?]+$/, "")
-      .trim();
+      description =
+        description
+          .replace(/[.!?]+$/, "")
+          .trim();
 
-  // ----------------------------------------------------------
-  // Check for duplicate project
+      // ----------------------------------------------------------
+      // Check for duplicate project
 
-  const existingProject = findProjectByName(projectName, userProjects);
+      const existingProject = findProjectByName(projectName, userProjects);
 
-  if (existingProject) {
-    return res.json({
-      reply: `A project called "${projectName}" already exists.`,
-      project: existingProject,
-    });
-  }
+      if (existingProject) {
+        return res.json({
+          reply: `A project called "${projectName}" already exists.`,
+          project: existingProject,
+        });
+      }
 
-  // Create project in PostgreSQL
+      // Create project in PostgreSQL
 
-  const createdProject = await prisma.project.create({
-    data: {
-      id: BigInt(Date.now()),
-      ownerId,
-      name: projectName,
-      description,
-      context: "",
-      status: "active",
-      createdAt: new Date().toISOString(),
-      completedAt: null,
-    },
-    include: { tasks: true },
-  });
+      const createdProject = await prisma.project.create({
+        data: {
+          id: BigInt(Date.now()),
+          ownerId,
+          name: projectName,
+          description,
+          context: "",
+          status: "active",
+          createdAt: new Date().toISOString(),
+          completedAt: null,
+        },
+        include: { tasks: true },
+      });
 
-  const project = serializeProject(createdProject);
-  userProjects.push(project);
+      const project = serializeProject(createdProject);
+      userProjects.push(project);
 
-  // Response
-  // ----------------------------------------------------------
+      // Response
+      // ----------------------------------------------------------
 
-  if (description) {
-    return res.json({
-      reply:
-        `I've created the "${projectName}" project.\n\n` +
-        `Project description: ${description}\n\n` +
-        `You can now ask me to plan the project.`,
+      if (description) {
+        return res.json({
+          reply:
+            `I've created the "${projectName}" project.\n\n` +
+            `Project description: ${description}\n\n` +
+            `You can now ask me to plan the project.`,
 
-      project,
-    });
-  }
+          project,
+        });
+      }
 
-  await prisma.userSessionState.upsert({
-  where: { userId: ownerId },
-  create: {
-    userId: ownerId,
-    pendingProjectId: BigInt(project.id),
-    pendingProjectDescription: null,
-  },
-  update: {
-    pendingProjectId: BigInt(project.id),
-    pendingProjectDescription: null,
-  },
-});
+      await prisma.userSessionState.upsert({
+        where: { userId: ownerId },
+        create: {
+          userId: ownerId,
+          pendingProjectId: BigInt(project.id),
+          pendingProjectDescription: null,
+        },
+        update: {
+          pendingProjectId: BigInt(project.id),
+          pendingProjectDescription: null,
+        },
+      });
 
-return res.json({
-  reply:
-    `I've created the "${projectName}" project.\n\n` +
-    `What is the project about? You can tell me the goal, what needs to be done, or any important requirements.`,
+      return res.json({
+        reply:
+          `I've created the "${projectName}" project.\n\n` +
+          `What is the project about? You can tell me the goal, what needs to be done, or any important requirements.`,
 
-  project,
-});
-}
+        project,
+      });
+    }
 
     // ========================================================
     // NORMAL AI CHAT
     // ========================================================
 
-    let conversation = await prisma.conversation.findFirst({
-      where: { userId: ownerId },
-      orderBy: { updatedAt: "desc" },
-      include: {
-        messages: {
-          orderBy: { createdAt: "asc" },
+    let conversation;
+
+    if (conversationId) {
+      conversation = await prisma.conversation.findFirst({
+        where: {
+          id: conversationId,
+          userId: ownerId,
         },
-      },
-    });
+        include: {
+          messages: {
+            orderBy: { createdAt: "asc" },
+          },
+        },
+      });
+
+      if (!conversation) {
+        return res.status(404).json({
+          error: "Conversation not found.",
+        });
+      }
+    } else {
+      conversation = await prisma.conversation.findFirst({
+        where: { userId: ownerId },
+        orderBy: { updatedAt: "desc" },
+        include: {
+          messages: {
+            orderBy: { createdAt: "asc" },
+          },
+        },
+      });
+    }
 
     if (!conversation) {
       conversation = await prisma.conversation.create({
@@ -2669,37 +2688,38 @@ return res.json({
 
     return res.json({
       reply: response.text,
+      conversationId: conversation.id,
     });
   } catch (error) {
-  console.error("Chat error:", error);
+    console.error("Chat error:", error);
 
-  // Gemini API quota/rate-limit error
-  const geminiErrorType = getGeminiErrorType(error);
+    // Gemini API quota/rate-limit error
+    const geminiErrorType = getGeminiErrorType(error);
 
-  if (geminiErrorType === "quota") {
-    return res.status(429).json({
-      reply:
-        "I've reached the current Gemini API usage limit. " +
-        "Your Assistly project data is safe. Please try again after the API quota resets.",
-      error: "GEMINI_QUOTA_EXCEEDED",
+    if (geminiErrorType === "quota") {
+      return res.status(429).json({
+        reply:
+          "I've reached the current Gemini API usage limit. " +
+          "Your Assistly project data is safe. Please try again after the API quota resets.",
+        error: "GEMINI_QUOTA_EXCEEDED",
+      });
+    }
+
+    if (geminiErrorType === "temporary") {
+      return res.status(503).json({
+        reply:
+          "Assistly's AI service is temporarily busy. " +
+          "Your request could not be completed. Please try again shortly.",
+        error: "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
+      });
+    }
+
+    // Other Gemini/API errors
+    return res.status(500).json({
+      reply: "Assistly ran into an AI service error. Please try again.",
+      error: "AI_SERVICE_ERROR",
     });
   }
-
-  if (geminiErrorType === "temporary") {
-    return res.status(503).json({
-      reply:
-        "Assistly's AI service is temporarily busy. " +
-        "Your request could not be completed. Please try again shortly.",
-      error: "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
-    });
-  }
-
-  // Other Gemini/API errors
-  return res.status(500).json({
-    reply: "Assistly ran into an AI service error. Please try again.",
-    error: "AI_SERVICE_ERROR",
-  });
-}
 });
 
 // ============================================================
@@ -2715,3 +2735,25 @@ app.listen(
     );
   }
 );
+app.post("/api/conversations", requireAuth, async (req, res) => {
+  try {
+    const conversation = await prisma.conversation.create({
+      data: {
+        userId: req.user.id,
+        title: "New Chat",
+      },
+    });
+
+    return res.status(201).json({
+      conversation: {
+        id: conversation.id,
+        messages: [],
+      },
+    });
+  } catch (error) {
+    console.error("Conversation creation failed:", error);
+    return res.status(500).json({
+      error: "Could not create a new conversation.",
+    });
+  }
+});

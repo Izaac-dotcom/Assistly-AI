@@ -22,113 +22,116 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
-   const [view, setView] = useState<
-  "chat" | "projects" | "project" | "tasks" | "calendar"
->("chat");
+  const [view, setView] = useState<
+    "chat" | "projects" | "project" | "tasks" | "calendar"
+  >("chat");
 
-const [selectedProject, setSelectedProject] = useState<number | null>(null);
-const [message, setMessage] = useState("");
-const [messages, setMessages] = useState<Message[]>([]);
-const [loading, setLoading] = useState(false);
+  const [selectedProject, setSelectedProject] = useState<number | null>(null);
+  const [message, setMessage] = useState("");
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
-const [tasks, setTasks] = useState<
-  { id: number; title: string; completed: boolean }[]
->([]);
+  const [tasks, setTasks] = useState<
+    { id: number; title: string; completed: boolean }[]
+  >([]);
 
-const [projects, setProjects] = useState<
-  {
-    id: number;
-    name: string;
-    description: string;
-    status: string;
-    tasks: {
-  id: number;
-  title: string;
-  completed: boolean;
-  output?: string | null;
-}[];
-  }[]
->([]);
+  const [projects, setProjects] = useState<
+    {
+      id: number;
+      name: string;
+      description: string;
+      status: string;
+      tasks: {
+        id: number;
+        title: string;
+        completed: boolean;
+        output?: string | null;
+      }[];
+    }[]
+  >([]);
 
-useEffect(() => {
-  fetch("/api/auth/me")
-    .then(async (response) => {
-      if (!response.ok) {
-        setUser(null);
-        return;
-      }
-      const data = await response.json();
-      setUser(data.user);
-    })
-    .catch(() => setUser(null))
-    .finally(() => setAuthChecking(false));
-}, []);
+  useEffect(() => {
+    fetch("/api/auth/me")
+      .then(async (response) => {
+        if (!response.ok) {
+          setUser(null);
+          return;
+        }
+        const data = await response.json();
+        setUser(data.user);
+      })
+      .catch(() => setUser(null))
+      .finally(() => setAuthChecking(false));
+  }, []);
 
-useEffect(() => {
-  if (!user) {
-    setMessages([]);
-    return;
-  }
+  useEffect(() => {
+    if (!user) {
+      setMessages([]);
+      return;
+    }
 
-  let cancelled = false;
+    let cancelled = false;
 
-  fetch("/api/conversations/latest")
-    .then(async (response) => {
-      if (!response.ok) {
-        throw new Error("Could not load chat history.");
-      }
-      return response.json();
-    })
-    .then((data) => {
-      if (cancelled) return;
+    fetch("/api/conversations/latest")
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error("Could not load chat history.");
+        }
+        return response.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
 
-      const savedMessages: { role: string; text: string }[] =
-        Array.isArray(data.conversation?.messages)
-          ? data.conversation.messages
-          : [];
+        setActiveConversationId(data.conversation?.id ?? null);
 
-      setMessages(
-        savedMessages
-          .filter((item) => item.role === "user" || item.role === "model" || item.role === "assistant")
-          .map((item) => ({
-            role: item.role === "user" ? "user" : "assistant",
-            text: item.text,
-          }))
-      );
-    })
-    .catch((error) => {
-      console.error("Could not load chat history:", error);
-    });
+        const savedMessages: { role: string; text: string }[] =
+          Array.isArray(data.conversation?.messages)
+            ? data.conversation.messages
+            : [];
 
-  return () => {
-    cancelled = true;
-  };
-}, [user]);
+        setMessages(
+          savedMessages
+            .filter((item) => item.role === "user" || item.role === "model" || item.role === "assistant")
+            .map((item) => ({
+              role: item.role === "user" ? "user" : "assistant",
+              text: item.text,
+            }))
+        );
+      })
+      .catch((error) => {
+        console.error("Could not load chat history:", error);
+      });
 
-useEffect(() => {
-  if (!user || view !== "tasks") return;
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
-  fetch("/api/tasks")
-    .then((response) => response.json())
-    .then((data) => {
-      setTasks(data.tasks || []);
-    })
-    .catch((error) => {
-      console.error("Could not load tasks:", error);
-    });
-}, [view, user]);
-useEffect(() => {
-  if (!user || view !== "projects") return;
+  useEffect(() => {
+    if (!user || view !== "tasks") return;
 
-  fetch("/api/projects")
-    .then((response) => response.json())
-    .then((data) => {
-      setProjects(data.projects || []);
-    })
-    .catch((error) => {
-      console.error("Could not load projects:", error);
-    });
-}, [view, user]);
+    fetch("/api/tasks")
+      .then((response) => response.json())
+      .then((data) => {
+        setTasks(data.tasks || []);
+      })
+      .catch((error) => {
+        console.error("Could not load tasks:", error);
+      });
+  }, [view, user]);
+  useEffect(() => {
+    if (!user || view !== "projects") return;
+
+    fetch("/api/projects")
+      .then((response) => response.json())
+      .then((data) => {
+        setProjects(data.projects || []);
+      })
+      .catch((error) => {
+        console.error("Could not load projects:", error);
+      });
+  }, [view, user]);
   const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault();
     if (authLoading) return;
@@ -175,7 +178,26 @@ useEffect(() => {
     setAuthError("");
     setView("chat");
   };
+  const startNewChat = async () => {
+    try {
+      const response = await fetch("/api/conversations", {
+        method: "POST",
+      });
 
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Could not create a new chat.");
+      }
+
+      setActiveConversationId(data.conversation.id);
+      setMessages([]);
+      setMessage("");
+      setView("chat");
+    } catch (error) {
+      console.error("Could not start a new chat:", error);
+    }
+  };
   const sendMessage = async () => {
     const trimmedMessage = message.trim();
 
@@ -198,6 +220,7 @@ useEffect(() => {
         },
         body: JSON.stringify({
           message: trimmedMessage,
+          conversationId: activeConversationId,
         }),
       });
 
@@ -206,7 +229,9 @@ useEffect(() => {
       if (!response.ok) {
         throw new Error(data.error || "Request failed");
       }
-
+      if (data.conversationId) {
+        setActiveConversationId(data.conversationId);
+      }
       if (data.project) {
         setProjects((current) => {
           const exists = current.some((item) => item.id === data.project.id);
@@ -273,37 +298,37 @@ useEffect(() => {
 
   return (
     <div className="app">
-    <nav className="sidebar">
-  <div className="sidebar-title">Assistly</div>
+      <nav className="sidebar">
+        <div className="sidebar-title">Assistly</div>
 
-  <button
-    className={view === "chat" ? "nav-button active" : "nav-button"}
-    onClick={() => setView("chat")}
-  >
-    💬 Chat
-  </button>
+        <button
+          className={view === "chat" ? "nav-button active" : "nav-button"}
+          onClick={() => setView("chat")}
+        >
+          💬 Chat
+        </button>
 
-  <button
-    className={view === "projects" ? "nav-button active" : "nav-button"}
-    onClick={() => setView("projects")}
-  >
-    📁 Projects
-  </button>
+        <button
+          className={view === "projects" ? "nav-button active" : "nav-button"}
+          onClick={() => setView("projects")}
+        >
+          📁 Projects
+        </button>
 
-  <button
-    className={view === "tasks" ? "nav-button active" : "nav-button"}
-    onClick={() => setView("tasks")}
-  >
-    ✅ Tasks
-  </button>
+        <button
+          className={view === "tasks" ? "nav-button active" : "nav-button"}
+          onClick={() => setView("tasks")}
+        >
+          ✅ Tasks
+        </button>
 
-  <button
-    className={view === "calendar" ? "nav-button active" : "nav-button"}
-    onClick={() => setView("calendar")}
-  >
-    📅 Calendar
-  </button>
-</nav>
+        <button
+          className={view === "calendar" ? "nav-button active" : "nav-button"}
+          onClick={() => setView("calendar")}
+        >
+          📅 Calendar
+        </button>
+      </nav>
       <header className="header">
         <div>
           <h1>Assistly AI</h1>
@@ -311,6 +336,14 @@ useEffect(() => {
         </div>
 
         <div className="header-account">
+          {view === "chat" && (
+            <button
+              className="new-chat-button"
+              onClick={startNewChat}
+            >
+              + New Chat
+            </button>
+          )}
           <div className="status">
             <span className="status-dot"></span>
             Online
@@ -324,294 +357,297 @@ useEffect(() => {
 
       <main className="chat-container">
         {view === "project" ? (
-  <div className="page">
-    {(() => {
-      const project = projects.find(
-        (item) => item.id === selectedProject
-      );
+          <div className="page">
+            {(() => {
+              const project = projects.find(
+                (item) => item.id === selectedProject
+              );
 
-      if (!project) {
-        return (
-          <div>
-            <h2>Project not found</h2>
+              if (!project) {
+                return (
+                  <div>
+                    <h2>Project not found</h2>
 
-            <button
-              onClick={() => setView("projects")}
-            >
-              ← Back to Projects
-            </button>
+                    <button
+                      onClick={() => setView("projects")}
+                    >
+                      ← Back to Projects
+                    </button>
+                  </div>
+                );
+              }
+
+              const completedTasks = project.tasks.filter(
+                (task) => task.completed
+              ).length;
+
+              const totalTasks = project.tasks.length;
+
+              const progress =
+                totalTasks === 0
+                  ? 0
+                  : Math.round(
+                    (completedTasks / totalTasks) * 100
+                  );
+
+              return (
+                <>
+                  <button
+                    className="back-button"
+                    onClick={() => setView("projects")}
+                  >
+                    ← Back to Projects
+                  </button>
+
+                  <h2>{project.name}</h2>
+
+                  <p>
+                    {project.description ||
+                      "No description provided."}
+                  </p>
+
+                  <p>
+                    Status: {project.status}
+                  </p>
+
+                  <p>
+                    Progress: {completedTasks}/{totalTasks} tasks
+                    completed ({progress}%)
+                  </p>
+
+                  <h3>Tasks</h3>
+                  <button
+                    className="work-button"
+                    onClick={async () => {
+                      const taskMessage =
+                        `Work on the next task for ${project.name}`;
+
+                      setView("chat");
+                      setMessage("");
+                      setLoading(true);
+
+                      setMessages((current) => [
+                        ...current,
+                        {
+                          role: "user",
+                          text: taskMessage,
+                        },
+                      ]);
+
+                      try {
+                        const response = await fetch("/api/chat", {
+                          method: "POST",
+                          headers: {
+                            "Content-Type": "application/json",
+                          },
+                          body: JSON.stringify({
+                            message: taskMessage,
+                            conversationId: activeConversationId,
+                          }),
+                        });
+
+                        const data = await response.json();
+
+                        if (!response.ok) {
+                          throw new Error(
+                            data.error || "Request failed"
+                          );
+                        }
+                        if (data.conversationId) {
+                          setActiveConversationId(data.conversationId);
+                        }
+                        if (data.project) {
+                          setProjects((current) => {
+                            const exists = current.some((item) => item.id === data.project.id);
+                            return exists ? current.map((item) => item.id === data.project.id ? data.project : item) : [data.project, ...current];
+                          });
+                        }
+
+                        setMessages((current) => [
+                          ...current,
+                          {
+                            role: "assistant",
+                            text:
+                              data.reply ||
+                              "I didn't receive a response.",
+                          },
+                        ]);
+                      } catch (error) {
+                        console.error(
+                          "Assistly project task error:",
+                          error
+                        );
+
+                        setMessages((current) => [
+                          ...current,
+                          {
+                            role: "assistant",
+                            text:
+                              "Assistly couldn't process that task right now. Please try again.",
+                          },
+                        ]);
+                      } finally {
+                        setLoading(false);
+                      }
+                    }}
+                  >
+                    🚀 Work on Next Task
+                  </button>
+                  {project.tasks.length === 0 ? (
+                    <p>No tasks yet.</p>
+                  ) : (
+                    <div className="task-list">
+                      {project.tasks.map((task) => (
+                        <div
+                          className="task-item"
+                          key={task.id}
+                          onClick={async () => {
+                            try {
+                              const response = await fetch(
+                                `/api/projects/${project.id}/tasks/${task.id}`,
+                                {
+                                  method: "PATCH",
+                                  headers: {
+                                    "Content-Type": "application/json",
+                                  },
+                                  body: JSON.stringify({
+                                    completed: !task.completed,
+                                  }),
+                                }
+                              );
+
+                              const data = await response.json();
+
+                              if (!response.ok) {
+                                throw new Error(
+                                  data.error || "Failed to update project task"
+                                );
+                              }
+
+                              setProjects((current) =>
+                                current.map((item) =>
+                                  item.id === project.id ? data.project : item
+                                )
+                              );
+                            } catch (error) {
+                              console.error(
+                                "Could not update project task:",
+                                error
+                              );
+                            }
+                          }}
+                        >
+                          <div>
+                            {task.completed ? "✅" : "⬜"}{" "}
+                            {task.title}
+                          </div>
+
+                          {task.completed && task.output && (
+                            <details
+                              className="task-output"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <summary>View output</summary>
+
+                              <div className="task-output-content">
+                                {task.output}
+                              </div>
+                            </details>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
-        );
-      }
+        ) : view === "projects" ? (
+          <div className="page">
+            <h2>Projects</h2>
 
-      const completedTasks = project.tasks.filter(
-        (task) => task.completed
-      ).length;
+            {projects.length === 0 ? (
+              <p>No projects yet.</p>
+            ) : (
+              <div className="project-list">
+                {projects.map((project) => (
+                  <div
+                    className="project-item"
+                    key={project.id}
+                    onClick={() => {
+                      setSelectedProject(project.id);
+                      setView("project");
+                    }}
+                  >
+                    <h3>{project.name}</h3>
 
-      const totalTasks = project.tasks.length;
+                    <p>
+                      {project.description || "No description provided."}
+                    </p>
 
-      const progress =
-        totalTasks === 0
-          ? 0
-          : Math.round(
-              (completedTasks / totalTasks) * 100
-            );
+                    <p>
+                      Status: {project.status}
+                    </p>
 
-      return (
-        <>
-          <button
-            className="back-button"
-            onClick={() => setView("projects")}
-          >
-            ← Back to Projects
-          </button>
-
-          <h2>{project.name}</h2>
-
-          <p>
-            {project.description ||
-              "No description provided."}
-          </p>
-
-          <p>
-            Status: {project.status}
-          </p>
-
-          <p>
-            Progress: {completedTasks}/{totalTasks} tasks
-            completed ({progress}%)
-          </p>
-
-          <h3>Tasks</h3>
-<button
-  className="work-button"
-  onClick={async () => {
-    const taskMessage =
-      `Work on the next task for ${project.name}`;
-
-    setView("chat");
-    setMessage("");
-    setLoading(true);
-
-    setMessages((current) => [
-      ...current,
-      {
-        role: "user",
-        text: taskMessage,
-      },
-    ]);
-
-    try {
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: taskMessage,
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          data.error || "Request failed"
-        );
-      }
-
-      if (data.project) {
-        setProjects((current) => {
-          const exists = current.some((item) => item.id === data.project.id);
-          return exists ? current.map((item) => item.id === data.project.id ? data.project : item) : [data.project, ...current];
-        });
-      }
-
-      setMessages((current) => [
-        ...current,
-        {
-          role: "assistant",
-          text:
-            data.reply ||
-            "I didn't receive a response.",
-        },
-      ]);
-    } catch (error) {
-      console.error(
-        "Assistly project task error:",
-        error
-      );
-
-      setMessages((current) => [
-        ...current,
-        {
-          role: "assistant",
-          text:
-            "Assistly couldn't process that task right now. Please try again.",
-        },
-      ]);
-    } finally {
-      setLoading(false);
-    }
-  }}
->
-  🚀 Work on Next Task
-</button>
-          {project.tasks.length === 0 ? (
-            <p>No tasks yet.</p>
-          ) : (
-            <div className="task-list">
-            {project.tasks.map((task) => (
-  <div
-    className="task-item"
-    key={task.id}
-    onClick={async () => {
-      try {
-        const response = await fetch(
-          `/api/projects/${project.id}/tasks/${task.id}`,
-          {
-            method: "PATCH",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              completed: !task.completed,
-            }),
-          }
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            data.error || "Failed to update project task"
-          );
-        }
-
-        setProjects((current) =>
-          current.map((item) =>
-            item.id === project.id ? data.project : item
-          )
-        );
-      } catch (error) {
-        console.error(
-          "Could not update project task:",
-          error
-        );
-      }
-    }}
-  >
-    <div>
-      {task.completed ? "✅" : "⬜"}{" "}
-      {task.title}
-    </div>
-
-    {task.completed && task.output && (
-      <details
-        className="task-output"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <summary>View output</summary>
-
-        <div className="task-output-content">
-          {task.output}
-        </div>
-      </details>
-    )}
-  </div>
-))}
-            </div>
-          )}
-        </>
-      );
-    })()}
-  </div>
-) : view === "projects" ? (
-  <div className="page">
-    <h2>Projects</h2>
-
-    {projects.length === 0 ? (
-      <p>No projects yet.</p>
-    ) : (
-      <div className="project-list">
-        {projects.map((project) => (
-          <div
-  className="project-item"
-  key={project.id}
-  onClick={() => {
-    setSelectedProject(project.id);
-    setView("project");
-  }}
->
-            <h3>{project.name}</h3>
-
-            <p>
-              {project.description || "No description provided."}
-            </p>
-
-            <p>
-              Status: {project.status}
-            </p>
-
-            <p>
-              Tasks:{" "}
-              {project.tasks.filter((task) => task.completed).length}
-              /{project.tasks.length} completed
-            </p>
+                    <p>
+                      Tasks:{" "}
+                      {project.tasks.filter((task) => task.completed).length}
+                      /{project.tasks.length} completed
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        ))}
-      </div>
-    )}
-  </div>
-) : view === "tasks" ? (
-  <div className="page">
-    <h2>Tasks</h2>
+        ) : view === "tasks" ? (
+          <div className="page">
+            <h2>Tasks</h2>
 
-    {tasks.length === 0 ? (
-      <p>No tasks yet.</p>
-    ) : (
-      <div className="task-list">
-        {tasks.map((task) => (
-          <div
-  className="task-item"
-  key={task.id}
-  onClick={async () => {
-    try {
-      const response = await fetch(`/api/tasks/${task.id}`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          completed: !task.completed,
-        }),
-      });
+            {tasks.length === 0 ? (
+              <p>No tasks yet.</p>
+            ) : (
+              <div className="task-list">
+                {tasks.map((task) => (
+                  <div
+                    className="task-item"
+                    key={task.id}
+                    onClick={async () => {
+                      try {
+                        const response = await fetch(`/api/tasks/${task.id}`, {
+                          method: "PATCH",
+                          headers: {
+                            "Content-Type": "application/json",
+                          },
+                          body: JSON.stringify({
+                            completed: !task.completed,
+                          }),
+                        });
 
-      const data = await response.json();
+                        const data = await response.json();
 
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to update task");
-      }
+                        if (!response.ok) {
+                          throw new Error(data.error || "Failed to update task");
+                        }
 
-      setTasks((current) =>
-        current.map((item) =>
-          item.id === task.id ? data.task : item
-        )
-      );
-    } catch (error) {
-      console.error("Could not update task:", error);
-    }
-  }}
->
-  <span>
-    {task.completed ? "✅" : "⬜"} {task.title}
-  </span>
-</div>
-        ))}
-      </div>
-    )}
-  </div>
-) : messages.length === 0 ? (
+                        setTasks((current) =>
+                          current.map((item) =>
+                            item.id === task.id ? data.task : item
+                          )
+                        );
+                      } catch (error) {
+                        console.error("Could not update task:", error);
+                      }
+                    }}
+                  >
+                    <span>
+                      {task.completed ? "✅" : "⬜"} {task.title}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : messages.length === 0 ? (
           <div className="welcome">
             <h2>What can I help you with?</h2>
 
@@ -659,11 +695,10 @@ useEffect(() => {
             {messages.map((item, index) => (
               <div
                 key={index}
-                className={`message ${
-                  item.role === "user"
+                className={`message ${item.role === "user"
                     ? "user-message"
                     : "assistant-message"
-                }`}
+                  }`}
               >
                 <div className="message-label">
                   {item.role === "user"
