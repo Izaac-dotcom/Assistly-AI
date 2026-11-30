@@ -1,3 +1,22 @@
+function getGeminiErrorType(error) {
+  const message = String(error?.message || "");
+  const code = String(error?.code || error?.cause?.code || "");
+  const status = Number(error?.status || error?.cause?.status || 0);
+
+  const quotaExhausted =
+    status === 429 ||
+    /quota exceeded|billing|insufficient quota|resource exhausted/i.test(message);
+
+  if (quotaExhausted) return "quota";
+
+  const retryable =
+    [500, 502, 503, 504].includes(status) ||
+    /UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(message) ||
+    /UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN/i.test(code);
+
+  return retryable ? "temporary" : "other";
+}
+
 function createGeminiRetry(generate, options = {}) {
   const maxAttempts = options.maxAttempts || 3;
   const sleep = options.sleep || (
@@ -9,22 +28,7 @@ function createGeminiRetry(generate, options = {}) {
       try {
         return await generate(request);
       } catch (error) {
-        const message = String(error?.message || "");
-        const code = String(error?.code || error?.cause?.code || "");
-        const status = Number(error?.status || error?.cause?.status || 0);
-
-        const quotaExhausted =
-          /quota exceeded|billing|insufficient quota|resource exhausted/i.test(message);
-
-        const retryable =
-          !quotaExhausted &&
-          (
-            [500, 502, 503, 504].includes(status) ||
-            /UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(message) ||
-            /UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN/i.test(code)
-          );
-
-        if (!retryable || attempt === maxAttempts) {
+        if (getGeminiErrorType(error) !== "temporary" || attempt === maxAttempts) {
           throw error;
         }
 
@@ -39,4 +43,4 @@ function createGeminiRetry(generate, options = {}) {
   };
 }
 
-module.exports = { createGeminiRetry };
+module.exports = { createGeminiRetry, getGeminiErrorType };

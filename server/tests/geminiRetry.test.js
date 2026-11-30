@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createGeminiRetry } = require("../geminiRetry");
+const { createGeminiRetry, getGeminiErrorType } = require("../geminiRetry");
 
 test("retries a 503 and succeeds on the second attempt", async () => {
   let attempts = 0;
@@ -67,4 +67,26 @@ test("does not retry quota errors", async () => {
 
   assert.equal(attempts, 1);
   assert.deepEqual(delays, []);
+});
+test("classifies quota errors", () => {
+  const error = new Error("Resource exhausted");
+  error.status = 429;
+  assert.equal(getGeminiErrorType(error), "quota");
+});
+
+test("classifies temporary service and network errors", () => {
+  const serviceError = new Error("Service unavailable");
+  serviceError.status = 503;
+  assert.equal(getGeminiErrorType(serviceError), "temporary");
+
+  const networkError = new Error("Request failed");
+  networkError.code = "ECONNRESET";
+  assert.equal(getGeminiErrorType(networkError), "temporary");
+});
+
+test("classifies ordinary errors", () => {
+  assert.equal(
+    getGeminiErrorType(new Error("Invalid request")),
+    "other"
+  );
 });

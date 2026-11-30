@@ -9,7 +9,7 @@ const helmet = require("helmet");
 const { GoogleGenAI } = require("@google/genai");
 const { PrismaClient } = require("@prisma/client");
 const { createAuthModule } = require("./auth");
-const { createGeminiRetry } = require("./geminiRetry");
+const { createGeminiRetry, getGeminiErrorType } = require("./geminiRetry");
 
 const app = express();
 const PORT = 3001;
@@ -2674,7 +2674,9 @@ return res.json({
   console.error("Chat error:", error);
 
   // Gemini API quota/rate-limit error
-  if (error?.status === 429) {
+  const geminiErrorType = getGeminiErrorType(error);
+
+  if (geminiErrorType === "quota") {
     return res.status(429).json({
       reply:
         "I've reached the current Gemini API usage limit. " +
@@ -2683,13 +2685,7 @@ return res.json({
     });
   }
 
-  // Temporary Gemini service outage
-  const errorMessage = String(error?.message || "");
-  const isTemporaryServiceError =
-    error?.status === 503 ||
-    /"code"\s*:\s*503|"status"\s*:\s*"UNAVAILABLE"|high demand|overloaded/i.test(errorMessage);
-
-  if (isTemporaryServiceError) {
+  if (geminiErrorType === "temporary") {
     return res.status(503).json({
       reply:
         "Assistly's AI service is temporarily busy. " +
