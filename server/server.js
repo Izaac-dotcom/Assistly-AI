@@ -407,7 +407,26 @@ app.get("/api/conversations/latest", requireAuth, async (req, res) => {
         messages: { orderBy: { createdAt: "asc" } },
       },
     });
+app.get("/api/conversations", requireAuth, async (req, res) => {
+  try {
+    const records = await prisma.conversation.findMany({
+      where: { userId: req.user.id },
+      orderBy: { updatedAt: "desc" },
+      select: {
+        id: true,
+        title: true,
+        updatedAt: true,
+      },
+    });
 
+    return res.json({ conversations: records });
+  } catch (error) {
+    console.error("Conversation list retrieval failed:", error);
+    return res.status(500).json({
+      error: "Could not load conversations.",
+    });
+  }
+});
     return res.json({
       conversation: conversation
         ? {
@@ -426,7 +445,42 @@ app.get("/api/conversations/latest", requireAuth, async (req, res) => {
     });
   }
 });
+app.get("/api/conversations/:id", requireAuth, async (req, res) => {
+  try {
+    const conversation = await prisma.conversation.findFirst({
+      where: {
+        id: req.params.id,
+        userId: req.user.id,
+      },
+      include: {
+        messages: {
+          orderBy: { createdAt: "asc" },
+        },
+      },
+    });
 
+    if (!conversation) {
+      return res.status(404).json({
+        error: "Conversation not found.",
+      });
+    }
+
+    return res.json({
+      conversation: {
+        id: conversation.id,
+        messages: conversation.messages.map((item) => ({
+          role: item.role,
+          text: item.content,
+        })),
+      },
+    });
+  } catch (error) {
+    console.error("Conversation retrieval failed:", error);
+    return res.status(500).json({
+      error: "Could not open conversation.",
+    });
+  }
+});
 // ============================================================
 // TASK API
 // ============================================================

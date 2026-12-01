@@ -30,6 +30,9 @@ function App() {
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<
+  { id: string; title: string | null; updatedAt: string }[]
+>([]);
   const [loading, setLoading] = useState(false);
 
   const [tasks, setTasks] = useState<
@@ -72,7 +75,21 @@ function App() {
     }
 
     let cancelled = false;
-
+fetch("/api/conversations")
+  .then(async (response) => {
+    if (!response.ok) {
+      throw new Error("Could not load conversations.");
+    }
+    return response.json();
+  })
+  .then((data) => {
+    if (!cancelled) {
+      setConversations(data.conversations || []);
+    }
+  })
+  .catch((error) => {
+    console.error("Could not load conversations:", error);
+  });
     fetch("/api/conversations/latest")
       .then(async (response) => {
         if (!response.ok) {
@@ -191,13 +208,54 @@ function App() {
       }
 
       setActiveConversationId(data.conversation.id);
-      setMessages([]);
-      setMessage("");
-      setView("chat");
+setMessages([]);
+setMessage("");
+setView("chat");
+
+const historyResponse = await fetch("/api/conversations");
+
+if (historyResponse.ok) {
+  const historyData = await historyResponse.json();
+  setConversations(historyData.conversations || []);
+}
     } catch (error) {
       console.error("Could not start a new chat:", error);
     }
   };
+  const openConversation = async (conversationId: string) => {
+  try {
+    const response = await fetch(
+      `/api/conversations/${encodeURIComponent(conversationId)}`
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "Could not open conversation.");
+    }
+
+    setActiveConversationId(data.conversation.id);
+
+    setMessages(
+      (data.conversation.messages || [])
+        .filter(
+          (item: { role: string }) =>
+            item.role === "user" ||
+            item.role === "model" ||
+            item.role === "assistant"
+        )
+        .map((item: { role: string; text: string }) => ({
+          role: item.role === "user" ? "user" : "assistant",
+          text: item.text,
+        }))
+    );
+
+    setMessage("");
+    setView("chat");
+  } catch (error) {
+    console.error("Could not open conversation:", error);
+  }
+};
   const sendMessage = async () => {
     const trimmedMessage = message.trim();
 
@@ -250,6 +308,12 @@ function App() {
         ...current,
         assistantMessage,
       ]);
+      const historyResponse = await fetch("/api/conversations");
+
+if (historyResponse.ok) {
+  const historyData = await historyResponse.json();
+  setConversations(historyData.conversations || []);
+}
     } catch (error) {
       console.error("Assistly error:", error);
 
@@ -307,7 +371,28 @@ function App() {
         >
           💬 Chat
         </button>
+<div className="chat-history">
+  <div className="chat-history-title">Recent chats</div>
 
+  {conversations.length === 0 ? (
+    <p className="chat-history-empty">No previous chats</p>
+  ) : (
+    conversations.map((conversation) => (
+      <button
+        key={conversation.id}
+        className={
+          activeConversationId === conversation.id
+            ? "history-button active"
+            : "history-button"
+        }
+        onClick={() => openConversation(conversation.id)}
+        title={conversation.title || "New Chat"}
+      >
+        {conversation.title || "New Chat"}
+      </button>
+    ))
+  )}
+</div>
         <button
           className={view === "projects" ? "nav-button active" : "nav-button"}
           onClick={() => setView("projects")}
