@@ -2736,7 +2736,14 @@ Return ONLY a numbered list like:
       }),
       prisma.conversation.update({
         where: { id: conversation.id },
-        data: { updatedAt: new Date() },
+        data: {
+          updatedAt: new Date(),
+          ...(conversation.messages.length === 0 &&
+          conversation.title === "New Chat" &&
+          message.trim()
+            ? { title: message.trim().slice(0, 80) }
+            : {}),
+        },
       }),
     ]);
 
